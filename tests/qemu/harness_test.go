@@ -104,6 +104,9 @@ func (s *testServer) start(t *testing.T) {
 	t.Helper()
 	o := s.opts.Clone()
 	o.Port = s.port
+	// The first start filled TrustedKeys in from TrustedOperators, and
+	// NewServer refuses the two together.
+	o.TrustedKeys = nil
 	srv, err := server.NewServer(o)
 	if err != nil {
 		t.Fatal(err)

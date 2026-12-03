@@ -13,6 +13,7 @@ jobs:
         idf: [v5.5.6, v6.0.3]
         target: [esp32, esp32c3, esp32s3, esp32c6]
     runs-on: ubuntu-latest
+    timeout-minutes: 20  # a build takes minutes: a hang fails the run instead of holding it
     container: espressif/idf:${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +32,7 @@ jobs:
       matrix:
         idf: [v5.5.6, v6.0.3]
     runs-on: ubuntu-latest
+    timeout-minutes: 40  # go test's own limit is 30m, plus the build
     container: espressif/idf:${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
