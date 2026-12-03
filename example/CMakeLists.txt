@@ -1,0 +1,5 @@
+# The smallest Thing: its identity from NVS, an event every 30 seconds.
+cmake_minimum_required(VERSION 3.16)
+set(EXTRA_COMPONENT_DIRS $ENV{IDF_PATH}/examples/common_components/protocol_examples_common)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(stone-esp32-example)

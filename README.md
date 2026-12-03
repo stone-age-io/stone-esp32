@@ -1,0 +1,94 @@
+# stone-esp32
+
+An ESP32 as a Thing on the [Stone Age](https://github.com/stone-age-io/platform)
+platform, over [nats-esp32](https://github.com/stone-age-io/nats-esp32).
+
+nats-esp32 is a general-purpose NATS client. This is the thin layer on top that
+speaks the platform's conventions for a Thing: its identity, events under its
+subject prefix, and (coming) the digital twin, commands and health. Every
+convention here already exists for the platform's edge agent. This repo
+reproduces them on a microcontroller and invents none.
+
+A header-only ESP-IDF component: `include/stone_esp32.h`.
+
+## Status
+
+**Phase 1 of 5: identity and events.** The plan is
+`plans/esp32-platform-layer.md` in the platform repo.
+
+| Phase | What | State |
+|---|---|---|
+| 1 | Identity from NVS, connect with the Thing's `.creds`, `publish()` | Tested in QEMU |
+| 2 | Reported state: `report()` into the `twin` bucket | Not started |
+| 3 | Desired state: `on_desired()` from `twin_desired`, echoed | Not started |
+| 4 | Commands and `health`, as a NATS micro service | Not started |
+| 5 | The example, the NATS role a Thing needs, tag 0.1.0 | Not started |
+
+It depends on a pinned nats-esp32 commit until that tags 2.0.0.
+
+## Usage
+
+```cpp
+#include "stone_esp32.h"
+
+// After nvs_flash_init() and the network is up:
+StoneConfig config;
+const char* error;
+if (!stone_config_from_nvs(&config, &error)) { ESP_LOGE(TAG, "%s", error); return; }
+
+static StoneThing thing(config);
+thing.start();  // connects; the client then runs, and reconnects, on its own task
+
+thing.publish("events.door", "{\"open\":true}");  // -> <prefix>.events.door
+```
+
+`start()` returns false for a configuration that cannot work (`thing.nats()`
+is then NULL and `thing.error()` says why), or when it is not connected
+within its wait. In the second case the client keeps trying. `thing.nats()`
+is the nats-esp32 client, for anything this layer does not do.
+
+`example/` is a complete app: Wi-Fi from menuconfig, then an event every 30
+seconds.
+
+## Provisioning
+
+The identity lives in NVS namespace `stone`:
+
+| Key | Value |
+|---|---|
+| `creds` | The Thing's `.creds` file, downloaded from the console |
+| `code` | The Thing's code, e.g. `S01` |
+| `prefix` | Its resolved subject prefix, e.g. `sensor.S01` (by default `{thing_type_code}.{thing}`) |
+| `servers` | Comma-separated: `tls://host:port` or `nats://host:port`, all the same scheme |
+| `ca` | Optional PEM CA for `tls://`. Without it, ESP-IDF's certificate bundle checks the server |
+
+Write it with ESP-IDF's NVS partition generator, inside the ESP-IDF
+environment. A CSV:
+
+```csv
+key,type,encoding,value
+stone,namespace,,
+creds,file,string,S01.creds
+code,data,string,S01
+prefix,data,string,sensor.S01
+servers,data,string,tls://nats.example.com:4222
+```
+
+```bash
+python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py \
+    generate stone.csv stone-nvs.bin 0x6000
+esptool.py write_flash 0x9000 stone-nvs.bin   # the default nvs partition
+```
+
+This replaces the whole `nvs` partition. These two commands have not yet been
+run against a board; the QEMU tests write the same keys through the NVS API.
+
+## Tests
+
+`tests/qemu/` runs the layer on an emulated ESP32 against a real `nats-server`
+in operator mode, on ESP-IDF 5.5 and 6.0, on every push. CI also builds the
+example for ESP32, ESP32-C3, ESP32-S3 and ESP32-C6.
+
+## License
+
+MIT

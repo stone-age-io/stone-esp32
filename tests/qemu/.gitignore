@@ -1,0 +1,5 @@
+puppet/build/
+puppet/sdkconfig
+puppet/sdkconfig.old
+puppet/dependencies.lock
+puppet/managed_components/

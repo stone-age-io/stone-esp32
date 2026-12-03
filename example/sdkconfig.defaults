@@ -1,0 +1,8 @@
+# Wi-Fi through ESP-IDF's example helper: set the network in menuconfig,
+# "Example Connection Configuration".
+CONFIG_EXAMPLE_CONNECT_WIFI=y
+CONFIG_EXAMPLE_CONNECT_ETHERNET=n
+CONFIG_EXAMPLE_CONNECT_IPV6=n
+# tls:// without a CA in NVS checks the server against this bundle.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
