@@ -4,7 +4,7 @@
 from pathlib import Path
 
 import esphome.codegen as cg
-from esphome.components.esp32 import add_idf_component
+from esphome.components.esp32 import add_idf_component, require_certificate_bundle
 import esphome.config_validation as cv
 from esphome.const import CONF_ID
 
@@ -51,3 +51,6 @@ async def to_code(config):
         cg.add(var.set_ca(config[CONF_CA]))
     # Its own idf_component.yml brings the pinned nats-esp32.
     add_idf_component(name="stone-esp32", path=str(REPO_ROOT))
+    # ESPHome leaves the bundle out unless asked. The library checks a tls://
+    # server against it when the YAML gives no CA.
+    require_certificate_bundle()
