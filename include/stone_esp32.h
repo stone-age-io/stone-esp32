@@ -7,12 +7,14 @@
  *
  * The platform's conventions for a Thing, and nothing else: its identity
  * from NVS, events under its subject prefix, its reported state in the twin,
- * and desired state from the twin, echoed when accepted. Anything this layer
- * does not do, the application does with the client itself: thing.nats().
+ * desired state from the twin, echoed when accepted, and its commands and
+ * health as a NATS micro service. Anything this layer does not do, the
+ * application does with the client itself: thing.nats().
  *
  * The plan: plans/esp32-platform-layer.md in the platform repo.
  */
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,8 +23,13 @@
 #include <string>
 #include <vector>
 
+#include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
 #include "espidf_nats.h"
+#include "espidf_nats/service.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
@@ -31,6 +38,12 @@
  * Who this device is on the platform. stone_config_from_nvs() fills it from
  * NVS namespace "stone", or the application fills it itself.
  */
+/** This layer's version, which is also its micro service's version. */
+#define STONE_ESP32_VERSION "0.1.0"
+
+/** The micro service every Thing runs; the agent's is "stone-agent". */
+#define STONE_ESP32_SERVICE "stone-esp32"
+
 struct StoneConfig {
     std::string creds;    // the Thing's .creds file, as the console downloads it
     std::string code;     // the Thing's code, e.g. "S01"
@@ -138,6 +151,102 @@ class StoneThing {
         if (it->second(value.c_str())) report(prop.c_str(), value.c_str());  // the echo
     }
 
+    // Commands by name, set before start() and only read after. The service
+    // is made on the first connect: the client restores its subscriptions
+    // after a reconnect.
+    std::vector<std::pair<std::string, nats_service_handler_t>> commands;
+    NATSService* service = NULL;
+
+    // The last disconnect, for health. Both written and read on the client's task.
+    bool disconnected_once = false;
+    nats_disconnect_reason_t last_reason = NATS_DISCONNECT_NETWORK;
+    std::string last_text;
+
+    void start_service() {
+        service = new NATSService(client, STONE_ESP32_SERVICE, STONE_ESP32_VERSION, "Stone Age ESP32 commands");
+        service->add_metadata("code", config.code.c_str());
+        // No queue group, as the agent: two devices with one code both
+        // answer, and $SRV.PING shows both.
+        NATSServiceGroup cmd = service->group((config.prefix + ".cmd").c_str(), "");
+        cmd.add_endpoint("health", [this](NATSServiceRequest& r) { health(r); });
+        for (auto& c : commands) cmd.add_endpoint(c.first.c_str(), c.second);
+        service->start();
+    }
+
+    // Go's Duration.String() rounded to the second, as the agent's uptime.
+    static std::string go_duration(int64_t s) {
+        char buf[32];
+        if (s >= 3600) snprintf(buf, sizeof(buf), "%dh%dm%ds", (int)(s / 3600), (int)(s % 3600 / 60), (int)(s % 60));
+        else if (s >= 60) snprintf(buf, sizeof(buf), "%dm%ds", (int)(s / 60), (int)(s % 60));
+        else snprintf(buf, sizeof(buf), "%ds", (int)s);
+        return buf;
+    }
+
+    static void add_check(cJSON* checks, const char* name, const char* state, const std::string& detail, const char* fix) {
+        cJSON* c = cJSON_CreateObject();
+        cJSON_AddStringToObject(c, "name", name);
+        cJSON_AddStringToObject(c, "state", state);
+        if (!detail.empty()) cJSON_AddStringToObject(c, "detail", detail.c_str());
+        if (fix != NULL) cJSON_AddStringToObject(c, "fix", fix);
+        cJSON_AddItemToArray(checks, c);
+    }
+
+    // <prefix>.cmd.health: the agent's report shape, with a fixed set of
+    // checks, sorted by name as the agent sorts them. None fails, so ready
+    // is always true: a device that can answer is up.
+    void health(NATSServiceRequest& r) {
+        char d[160];
+        const char* worst = "ok";
+        cJSON* checks = cJSON_CreateArray();
+
+        uint32_t free_heap = esp_get_free_heap_size(), lowest = esp_get_minimum_free_heap_size();
+        snprintf(d, sizeof(d), "%u bytes free, lowest %u", (unsigned)free_heap, (unsigned)lowest);
+        if (lowest < 16384) {
+            worst = "warn";
+            add_check(checks, "heap", "warn", d, "The heap came within 16 KB of running out: look for a leak, or use smaller buffers.");
+        } else {
+            add_check(checks, "heap", "ok", d, NULL);
+        }
+
+        std::string detail = std::to_string(client->get_metrics().reconnections) + " reconnections";
+        if (disconnected_once) {
+            detail += std::string(", last disconnect: ") + NATS::disconnect_reason_string(last_reason);
+            if (!last_text.empty()) detail += " (" + last_text + ")";
+        }
+        if (disconnected_once && last_reason == NATS_DISCONNECT_AUTH) {
+            worst = "warn";
+            add_check(checks, "nats", "warn", detail, "The server refused the credential before it was accepted again: check the Thing's .creds in the console.");
+        } else {
+            add_check(checks, "nats", "ok", detail, NULL);
+        }
+
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+            add_check(checks, "wifi", "skipped", "not on Wi-Fi", NULL);
+        } else {
+            snprintf(d, sizeof(d), "RSSI %d dBm", ap.rssi);
+            if (ap.rssi < -80) {
+                worst = "warn";
+                add_check(checks, "wifi", "warn", d, "The signal is weak: move the device or the access point.");
+            } else {
+                add_check(checks, "wifi", "ok", d, NULL);
+            }
+        }
+
+        cJSON* rep = cJSON_CreateObject();
+        cJSON_AddBoolToObject(rep, "ready", true);
+        cJSON_AddStringToObject(rep, "state", worst);
+        cJSON_AddStringToObject(rep, "version", esp_app_get_description()->version);
+        cJSON_AddStringToObject(rep, "uptime", go_duration(esp_timer_get_time() / 1000000).c_str());
+        cJSON_AddItemToObject(rep, "checks", checks);
+        char* json = cJSON_PrintUnformatted(rep);
+        cJSON_Delete(rep);
+        if (json != NULL) {
+            r.respond(json);
+            cJSON_free(json);
+        }
+    }
+
     // On the client's task, once the server has accepted the connection.
     void connected() {
         xSemaphoreTake(lock, portMAX_DELAY);
@@ -161,6 +270,7 @@ class StoneThing {
                 client->kv_get("twin_desired", twin_key(prop).c_str(), [this, prop](nats_msg_t m) { deliver(prop, m); });
             }
         }
+        if (service == NULL) start_service();
         if (on_connect) on_connect();
     }
 
@@ -204,6 +314,7 @@ class StoneThing {
 public:
     explicit StoneThing(const StoneConfig& c) : config(c) {}
     ~StoneThing() {
+        delete service;
         delete client;
         stone_detail::scrub(config.creds);
         vSemaphoreDelete(lock);
@@ -215,6 +326,12 @@ public:
      * layer owns the client's own on_connect: do not set that one.
      */
     std::function<void()> on_connect;
+
+    /**
+     * Called on the client's task each time the connection ends, and why.
+     * Set it before start(). The layer owns the client's own on_disconnect.
+     */
+    std::function<void(nats_disconnect_reason_t, const char*)> on_disconnect;
     StoneThing(const StoneThing&) = delete;
     StoneThing& operator=(const StoneThing&) = delete;
 
@@ -247,6 +364,12 @@ public:
         }
         client = new NATS(list.data(), list.size(), NULL, NULL, tls ? &tls_config : NULL);  // copies what it keeps
         client->on_connect = [this]() { connected(); };
+        client->on_disconnect = [this](nats_disconnect_reason_t reason, const char* text) {
+            disconnected_once = true;
+            last_reason = reason;
+            last_text = text != NULL ? text : "";
+            if (on_disconnect) on_disconnect(reason, text);
+        };
         bool creds_ok = client->set_creds(config.creds.c_str());
         stone_detail::scrub(config.creds);  // the client holds its own copy
         if (!creds_ok) {
@@ -303,6 +426,21 @@ public:
     bool on_desired(const char* prop, std::function<bool(const char*)> cb) {
         if (client != NULL || !stone_detail::valid_prop(prop) || !cb) return false;
         desired[prop] = cb;
+        return true;
+    }
+
+    /**
+     * A command: an endpoint of the Thing's micro service, on
+     * <prefix>.cmd.<name>, e.g. "reboot" -> sensor.S01.cmd.reboot. cb
+     * answers with r.respond() or r.respond_error(), on the client's task.
+     * "health" is the layer's own. Register before start().
+     */
+    bool add_command(const char* name, nats_service_handler_t cb) {
+        if (client != NULL || name == NULL || name[0] == '\0' || strcmp(name, "health") == 0 || !cb) return false;
+        for (const char* p = name; *p; p++) {  // micro's rule for an endpoint name
+            if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_') return false;
+        }
+        commands.push_back({name, cb});
         return true;
     }
 

@@ -5,7 +5,7 @@ platform, over [nats-esp32](https://github.com/stone-age-io/nats-esp32).
 
 nats-esp32 is a general-purpose NATS client. This is the thin layer on top that
 speaks the platform's conventions for a Thing: its identity, events under its
-subject prefix, the digital twin, and (coming) commands and health. Every
+subject prefix, the digital twin, and its commands and health. Every
 convention here already exists for the platform's edge agent. This repo
 reproduces them on a microcontroller and invents none.
 
@@ -13,7 +13,7 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 
 ## Status
 
-**Phase 3 of 5: identity, events and the twin.** The plan is
+**Phase 4 of 5: identity, events, the twin, commands and health.** The plan is
 `plans/esp32-platform-layer.md` in the platform repo.
 
 | Phase | What | State |
@@ -21,7 +21,7 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 1 | Identity from NVS, connect with the Thing's `.creds`, `publish()` | Tested in QEMU |
 | 2 | Reported state: `report()` into the `twin` bucket | Tested in QEMU |
 | 3 | Desired state: `on_desired()` from `twin_desired`, echoed | Tested in QEMU |
-| 4 | Commands and `health`, as a NATS micro service | Not started |
+| 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
 | 5 | The example, the NATS role a Thing needs, tag 0.1.0 | Not started |
 
 It depends on a pinned nats-esp32 commit until that tags 2.0.0.
@@ -41,6 +41,10 @@ thing.on_desired("setpoint", [](const char* json) {  // before start()
     if (json == NULL) return false;                    // the operator deleted it
     return set_setpoint(atof(json));                   // true: echoed to twin
 });
+thing.add_command("reboot", [](NATSServiceRequest& r) {  // <prefix>.cmd.reboot
+    r.respond("{}");
+    esp_restart();
+});
 thing.start();  // connects; the client then runs, and reconnects, on its own task
 
 thing.publish("events.door", "{\"open\":true}");  // -> <prefix>.events.door
@@ -57,6 +61,13 @@ The twin uses the console's two buckets, `twin` (the device writes) and
 made while disconnected is kept, and only the latest per prop is sent on
 reconnect. Desired values are read on every connect, then watched; the
 callback runs on the client's task.
+
+The Thing is NATS micro service `stone-esp32`, with metadata `code`, and its
+commands are endpoints on `<prefix>.cmd.<name>` with no queue group, as the
+agent's are. `<prefix>.cmd.health` is always there and answers in the agent's
+report shape (`ready`, `state`, `version`, `uptime`, `checks`), with a fixed
+set of checks: `heap`, `nats` (reconnections and the last disconnect reason)
+and `wifi` (RSSI). `version` is the app's, from `esp_app_get_description()`.
 
 `example/` is a complete app: Wi-Fi from menuconfig, then an event every 30
 seconds.

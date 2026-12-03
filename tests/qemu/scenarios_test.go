@@ -5,12 +5,14 @@ package qemu_test
 // behaviour is tested in nats-esp32; these test the layer.
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 )
 
 // provision writes NVS namespace stone, as the README's CSV does.
@@ -215,4 +217,98 @@ func TestDesiredState(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("setpoint", "")
+}
+
+// health is the agent's report shape (agent internal/health/health.go).
+type health struct {
+	Ready   bool   `json:"ready"`
+	State   string `json:"state"`
+	Version string `json:"version"`
+	Uptime  string `json:"uptime"`
+	Checks  []struct {
+		Name   string `json:"name"`
+		State  string `json:"state"`
+		Detail string `json:"detail"`
+		Fix    string `json:"fix"`
+	} `json:"checks"`
+}
+
+func askHealth(t *testing.T, nc *nats.Conn) health {
+	t.Helper()
+	m, err := nc.Request("sensor.S01.cmd.health", nil, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h health
+	if err := json.Unmarshal(m.Data, &h); err != nil {
+		t.Fatalf("%v: %s", err, m.Data)
+	}
+	return h
+}
+
+// Phase 4: the Thing is micro service stone-esp32 with metadata code, its
+// commands on <prefix>.cmd with no queue group, and health in the agent's
+// shape. The service is still there after a reconnect, and health says why
+// the connection dropped.
+func TestCommandsAndHealth(t *testing.T) {
+	a := startOperatorServer(t, nil)
+	peer := func() *nats.Conn {
+		_, peerJWT, peerSeed, _ := a.user()
+		return a.s.peer(t, nats.UserJWTAndSeed(peerJWT, string(peerSeed)))
+	}
+	d := bootDevice(t)
+	d.checkSockets()
+	d.must("command echo")
+	d.must("command health") // the layer's own: refused, so health is there once
+	thingAt(t, a, d)
+	nc := peer()
+
+	m, err := nc.Request("$SRV.INFO.stone-esp32", nil, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info micro.Info
+	if err := json.Unmarshal(m.Data, &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Name != "stone-esp32" || info.Version != "0.1.0" || info.Metadata["code"] != "S01" {
+		t.Fatalf("info: %+v", info)
+	}
+	var subjects []string
+	for _, e := range info.Endpoints {
+		if e.QueueGroup != "" {
+			t.Fatalf("endpoint %s has queue group %q", e.Name, e.QueueGroup)
+		}
+		subjects = append(subjects, e.Subject)
+	}
+	// health once: the application's own "health" was not added.
+	if strings.Join(subjects, ",") != "sensor.S01.cmd.health,sensor.S01.cmd.echo" {
+		t.Fatalf("subjects %v", subjects)
+	}
+
+	if m, err := nc.Request("sensor.S01.cmd.echo", []byte("hi"), 10*time.Second); err != nil || string(m.Data) != "hi" {
+		t.Fatalf("echo: %v, %v", m, err)
+	}
+
+	h := askHealth(t, nc)
+	if !h.Ready || h.State != "ok" || h.Version != "9.9.9" || !strings.HasSuffix(h.Uptime, "s") || len(h.Checks) != 3 {
+		t.Fatalf("health: %+v", h)
+	}
+	for i, want := range []string{"heap", "nats", "wifi"} {
+		if h.Checks[i].Name != want {
+			t.Fatalf("check %d is %q, want %q", i, h.Checks[i].Name, want)
+		}
+	}
+	if h.Checks[1].Detail != "0 reconnections" || h.Checks[2].State != "skipped" {
+		t.Fatalf("health: %+v", h)
+	}
+
+	a.s.stop()
+	d.event("disconnected", 15*time.Second)
+	a.s.start(t)
+	d.event("connected", 45*time.Second)
+	h = askHealth(t, peer())
+	if !strings.HasPrefix(h.Checks[1].Detail, "1 reconnections, last disconnect: ") {
+		t.Fatalf("after a reconnect: %+v", h.Checks[1])
+	}
 }

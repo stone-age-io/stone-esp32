@@ -13,6 +13,7 @@
 //   publish <suffix> <b64 data>
 //   report <prop> <b64 json>   -> @ok, or @err for a prop that is not a KV key
 //   desired <prop> <1|0>       before start: accept (1) or refuse (0) its values
+//   command <name>             before start: a command that answers with its request
 //   flush                      (PING/PONG with the server)
 //   disconnect                 (stays closed)
 //   stat                       -> @ok heap_free=<n> sockets=<n>
@@ -55,6 +56,7 @@ static StoneThing* thing = NULL;
 
 struct DesiredReg { std::string prop; bool accept; };
 static std::vector<DesiredReg> desired_regs;  // applied by the next start
+static std::vector<std::string> command_regs;  // likewise
 
 // ---------- output ----------
 
@@ -152,6 +154,12 @@ static void cmd_start() {
     delete thing;
     thing = new StoneThing(config);
     thing->on_connect = []() { out("@event connected"); };
+    thing->on_disconnect = [](nats_disconnect_reason_t reason, const char*) {
+        out("@event disconnected %s", NATS::disconnect_reason_string(reason));
+    };
+    for (auto& name : command_regs) {
+        thing->add_command(name.c_str(), [](NATSServiceRequest& r) { r.respond(std::string(r.data(), r.size()).c_str()); });
+    }
     for (auto& r : desired_regs) {
         std::string prop = r.prop;
         bool accept = r.accept;
@@ -170,11 +178,6 @@ static void cmd_start() {
         });
     }
     bool ok = thing->start();
-    if (thing->nats() != NULL) {
-        thing->nats()->on_disconnect = [](nats_disconnect_reason_t reason, const char*) {
-            out("@event disconnected %s", NATS::disconnect_reason_string(reason));
-        };
-    }
     if (ok) out("@ok");
     else out("@err %s", thing->error());
 }
@@ -203,6 +206,13 @@ static void cmd_report(char* args) {
     else out("@err report");
 }
 
+static void cmd_command(char* args) {
+    char* name = strtok(args, " ");
+    if (name == NULL) { out("@err usage"); return; }
+    command_regs.push_back(name);
+    out("@ok");
+}
+
 static void cmd_desired(char* args) {
     char* prop = strtok(args, " ");
     char* accept = strtok(NULL, " ");
@@ -223,6 +233,7 @@ static void handle(char* line) {
     else if (strcmp(line, "publish") == 0) cmd_publish(args);
     else if (strcmp(line, "report") == 0) cmd_report(args);
     else if (strcmp(line, "desired") == 0) cmd_desired(args);
+    else if (strcmp(line, "command") == 0) cmd_command(args);
     else if (strcmp(line, "flush") == 0) {
         if (thing && thing->nats() && thing->nats()->flush(5000)) out("@ok");
         else out("@err flush");
