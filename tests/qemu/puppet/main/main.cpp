@@ -11,6 +11,7 @@
 //   start                      stone_config_from_nvs(), then StoneThing::start()
 //                              -> @ok  or  @err <why>
 //   publish <suffix> <b64 data>
+//   report <prop> <b64 json>   -> @ok, or @err for a prop that is not a KV key
 //   flush                      (PING/PONG with the server)
 //   disconnect                 (stays closed)
 //   stat                       -> @ok heap_free=<n> sockets=<n>
@@ -18,6 +19,8 @@
 // Replies (lines starting with @, everything else is log output):
 //   @ready                     boot finished, network up
 //   @ok [...]  /  @err <reason>
+//   @event connected           (thing.on_connect)
+//   @event disconnected <reason>
 
 #include <fcntl.h>
 #include <stdarg.h>
@@ -140,7 +143,14 @@ static void cmd_start() {
     }
     delete thing;
     thing = new StoneThing(config);
-    if (thing->start()) out("@ok");
+    thing->on_connect = []() { out("@event connected"); };
+    bool ok = thing->start();
+    if (thing->nats() != NULL) {
+        thing->nats()->on_disconnect = [](nats_disconnect_reason_t reason, const char*) {
+            out("@event disconnected %s", NATS::disconnect_reason_string(reason));
+        };
+    }
+    if (ok) out("@ok");
     else out("@err %s", thing->error());
 }
 
@@ -156,6 +166,18 @@ static void cmd_publish(char* args) {
     else out("@err publish");
 }
 
+static void cmd_report(char* args) {
+    char* prop = strtok(args, " ");
+    char* json64 = strtok(NULL, " ");
+    if (thing == NULL || prop == NULL || json64 == NULL) { out("@err usage"); return; }
+    char* json = unb64(json64);
+    if (json == NULL) { out("@err base64"); return; }
+    bool ok = thing->report(prop, json);
+    free(json);
+    if (ok) out("@ok");
+    else out("@err report");
+}
+
 static void handle(char* line) {
     char* sp = strchr(line, ' ');
     char* args = sp ? sp + 1 : line + strlen(line);
@@ -166,6 +188,7 @@ static void handle(char* line) {
     else if (strcmp(line, "dns") == 0) cmd_dns(args);
     else if (strcmp(line, "start") == 0) cmd_start();
     else if (strcmp(line, "publish") == 0) cmd_publish(args);
+    else if (strcmp(line, "report") == 0) cmd_report(args);
     else if (strcmp(line, "flush") == 0) {
         if (thing && thing->nats() && thing->nats()->flush(5000)) out("@ok");
         else out("@err flush");

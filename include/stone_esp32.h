@@ -6,8 +6,9 @@
  * @brief An ESP32 as a Thing on the Stone Age platform, over nats-esp32
  *
  * The platform's conventions for a Thing, and nothing else: its identity
- * from NVS, events under its subject prefix. Anything this layer does not do,
- * the application does with the client itself: thing.nats().
+ * from NVS, events under its subject prefix, and its reported state in the
+ * twin. Anything this layer does not do, the application does with the
+ * client itself: thing.nats().
  *
  * The plan: plans/esp32-platform-layer.md in the platform repo.
  */
@@ -15,11 +16,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "esp_crt_bundle.h"
 #include "espidf_nats.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 
 /**
@@ -45,6 +50,19 @@ inline esp_err_t get_str(nvs_handle_t h, const char* key, std::string& out) {
     err = nvs_get_str(h, key, &out[0], &len);
     if (err == ESP_OK) out.resize(len > 0 ? len - 1 : 0);  // len counts the NUL
     return err;
+}
+
+// A twin property name: KV key characters, dot-separated, no empty part.
+inline bool valid_prop(const char* p) {
+    if (p == NULL || p[0] == '\0' || p[0] == '.') return false;
+    char prev = '\0';
+    for (const char* c = p; *c; c++) {
+        bool ok = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+                  *c == '-' || *c == '_' || *c == '/' || *c == '=' || *c == '.';
+        if (!ok || (*c == '.' && prev == '.')) return false;
+        prev = *c;
+    }
+    return prev != '.';
 }
 
 // Overwrites a string's bytes before it goes, for the credential.
@@ -88,6 +106,29 @@ class StoneThing {
     NATS* client = NULL;
     const char* error_ = "";
 
+    // The latest reported value per prop. Reported state is state, so on
+    // every connect all of it is put again: a report made while offline is
+    // sent then, with no tracking of what changed. report() runs on the
+    // application's task and the resend on the client's, hence the lock.
+    std::map<std::string, std::string> reported;
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+
+    std::string twin_key(const std::string& prop) const { return "thing." + config.code + "." + prop; }
+
+    void put_reported(const std::string& prop, const std::string& json) {
+        // The ack is not waited for: the next connect puts it again anyway.
+        client->kv_put("twin", twin_key(prop).c_str(), json.c_str(), [](nats_msg_t) {});
+    }
+
+    // On the client's task, once the server has accepted the connection.
+    void connected() {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        std::map<std::string, std::string> all = reported;
+        xSemaphoreGive(lock);
+        for (auto& kv : all) put_reported(kv.first, kv.second);
+        if (on_connect) on_connect();
+    }
+
     // Parses "nats://a:4222,tls://b:4222". Every URL has the same scheme,
     // because TLS is one setting for the whole client.
     bool parse_servers(std::vector<std::string>& hosts, std::vector<int>& ports, bool& tls) {
@@ -130,7 +171,15 @@ public:
     ~StoneThing() {
         delete client;
         stone_detail::scrub(config.creds);
+        vSemaphoreDelete(lock);
     }
+
+    /**
+     * Called on the client's task each time the connection comes up, after
+     * the reported state has been put again. Set it before start(). The
+     * layer owns the client's own on_connect: do not set that one.
+     */
+    std::function<void()> on_connect;
     StoneThing(const StoneThing&) = delete;
     StoneThing& operator=(const StoneThing&) = delete;
 
@@ -162,6 +211,7 @@ public:
             }
         }
         client = new NATS(list.data(), list.size(), NULL, NULL, tls ? &tls_config : NULL);  // copies what it keeps
+        client->on_connect = [this]() { connected(); };
         bool creds_ok = client->set_creds(config.creds.c_str());
         stone_detail::scrub(config.creds);  // the client holds its own copy
         if (!creds_ok) {
@@ -182,6 +232,23 @@ public:
         if (client == NULL || suffix == NULL || suffix[0] == '\0') return false;
         std::string subject = config.prefix + "." + suffix;
         client->publish(subject.c_str(), data);
+        return true;
+    }
+
+    /**
+     * Reported state: puts json in the twin bucket at thing.<code>.<prop>,
+     * e.g. report("temp", "21.5"). Only this device writes that bucket's keys.
+     * While disconnected the value is kept, and the latest one per prop is
+     * sent on the next connect. False for a prop that is not a KV key.
+     */
+    bool report(const char* prop, const char* json) {
+        if (!stone_detail::valid_prop(prop) || json == NULL) return false;
+        // Store first, then send if connected: a connect that happens in
+        // between finds it stored, so no report can fall between the two.
+        xSemaphoreTake(lock, portMAX_DELAY);
+        reported[prop] = json;
+        xSemaphoreGive(lock);
+        if (client != NULL && client->connected) put_reported(prop, json);
         return true;
     }
 
