@@ -1,0 +1,38 @@
+# An ESPHome device as a Thing. secrets.yaml holds the Wi-Fi password and the
+# Thing's .creds file, as the console downloads it:
+#
+#   wifi_ssid: my-network
+#   wifi_password: my-password
+#   stone_creds: |
+#     -----BEGIN NATS USER JWT-----
+#     ...
+#
+# The credential is compiled into the firmware: see the README.
+
+substitutions:
+  board: esp32dev  # CI builds it for each chip with -s board <board>
+
+esphome:
+  name: stone-thing
+
+esp32:
+  board: ${board}
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+stone_esp32:
+  code: S01
+  prefix: sensor.S01
+  servers: tls://nats.example.com:4222
+  creds: !secret stone_creds

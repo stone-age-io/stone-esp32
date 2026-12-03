@@ -5,3 +5,5 @@ dependencies.lock
 managed_components/
 CLAUDE.md
 .claude/
+esphome/secrets.yaml
+esphome/.esphome/

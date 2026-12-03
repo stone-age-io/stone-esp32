@@ -25,6 +25,27 @@ jobs:
           idf.py set-target ${{ matrix.target }}
           idf.py build
 
+  esphome:
+    # The ESPHome component, compiled with one pinned ESPHome: bump it on
+    # purpose. It is not run: what it adds to the library is a hand-off, and
+    # the library's own scenarios run in the qemu job.
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [esp32dev, esp32-c3-devkitm-1, esp32-s3-devkitc-1, esp32-c6-devkitc-1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30  # the first build fetches ESP-IDF
+    container: ghcr.io/esphome/esphome:2026.11.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the example
+        working-directory: esphome
+        shell: bash
+        run: |
+          # Not a credential: the build only needs the strings to exist.
+          printf 'wifi_ssid: ci\nwifi_password: ci-password\nstone_creds: ci\n' > secrets.yaml
+          esphome -s board ${{ matrix.board }} compile example.yaml
+
   qemu:
     # Both ESP-IDF lines: 6.0 brings mbedTLS 4.
     strategy:
