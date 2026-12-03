@@ -12,6 +12,7 @@
 //                              -> @ok  or  @err <why>
 //   publish <suffix> <b64 data>
 //   report <prop> <b64 json>   -> @ok, or @err for a prop that is not a KV key
+//   desired <prop> <1|0>       before start: accept (1) or refuse (0) its values
 //   flush                      (PING/PONG with the server)
 //   disconnect                 (stays closed)
 //   stat                       -> @ok heap_free=<n> sockets=<n>
@@ -21,12 +22,16 @@
 //   @ok [...]  /  @err <reason>
 //   @event connected           (thing.on_connect)
 //   @event disconnected <reason>
+//   @event desired <prop> <b64 value, or - when deleted>
 
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <string>
+#include <vector>
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -47,6 +52,9 @@ static const size_t LINE_MAX_LEN = 12288;
 
 static QueueHandle_t lines;  // char* lines from the serial reader task
 static StoneThing* thing = NULL;
+
+struct DesiredReg { std::string prop; bool accept; };
+static std::vector<DesiredReg> desired_regs;  // applied by the next start
 
 // ---------- output ----------
 
@@ -144,6 +152,23 @@ static void cmd_start() {
     delete thing;
     thing = new StoneThing(config);
     thing->on_connect = []() { out("@event connected"); };
+    for (auto& r : desired_regs) {
+        std::string prop = r.prop;
+        bool accept = r.accept;
+        thing->on_desired(prop.c_str(), [prop, accept](const char* value) {
+            if (value == NULL) {
+                out("@event desired %s -", prop.c_str());
+            } else {
+                size_t olen = 0;
+                mbedtls_base64_encode(NULL, 0, &olen, (const unsigned char*)value, strlen(value));
+                std::string enc(olen, '\0');
+                mbedtls_base64_encode((unsigned char*)&enc[0], olen, &olen, (const unsigned char*)value, strlen(value));
+                enc.resize(olen);
+                out("@event desired %s %s", prop.c_str(), enc.empty() ? "-" : enc.c_str());
+            }
+            return accept;
+        });
+    }
     bool ok = thing->start();
     if (thing->nats() != NULL) {
         thing->nats()->on_disconnect = [](nats_disconnect_reason_t reason, const char*) {
@@ -178,6 +203,14 @@ static void cmd_report(char* args) {
     else out("@err report");
 }
 
+static void cmd_desired(char* args) {
+    char* prop = strtok(args, " ");
+    char* accept = strtok(NULL, " ");
+    if (prop == NULL || accept == NULL) { out("@err usage"); return; }
+    desired_regs.push_back({prop, strcmp(accept, "1") == 0});
+    out("@ok");
+}
+
 static void handle(char* line) {
     char* sp = strchr(line, ' ');
     char* args = sp ? sp + 1 : line + strlen(line);
@@ -189,6 +222,7 @@ static void handle(char* line) {
     else if (strcmp(line, "start") == 0) cmd_start();
     else if (strcmp(line, "publish") == 0) cmd_publish(args);
     else if (strcmp(line, "report") == 0) cmd_report(args);
+    else if (strcmp(line, "desired") == 0) cmd_desired(args);
     else if (strcmp(line, "flush") == 0) {
         if (thing && thing->nats() && thing->nats()->flush(5000)) out("@ok");
         else out("@err flush");

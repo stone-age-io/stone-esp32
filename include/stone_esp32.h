@@ -6,9 +6,9 @@
  * @brief An ESP32 as a Thing on the Stone Age platform, over nats-esp32
  *
  * The platform's conventions for a Thing, and nothing else: its identity
- * from NVS, events under its subject prefix, and its reported state in the
- * twin. Anything this layer does not do, the application does with the
- * client itself: thing.nats().
+ * from NVS, events under its subject prefix, its reported state in the twin,
+ * and desired state from the twin, echoed when accepted. Anything this layer
+ * does not do, the application does with the client itself: thing.nats().
  *
  * The plan: plans/esp32-platform-layer.md in the platform repo.
  */
@@ -120,12 +120,47 @@ class StoneThing {
         client->kv_put("twin", twin_key(prop).c_str(), json.c_str(), [](nats_msg_t) {});
     }
 
+    // Desired-state handlers by prop, set before start() and only read after.
+    std::map<std::string, std::function<bool(const char*)>> desired;
+    int desired_watch = -1;
+
+    // One desired value, from the watch or a get, for a registered prop.
+    void deliver(const std::string& prop, nats_msg_t m) {
+        auto it = desired.find(prop);
+        if (it == desired.end()) return;
+        if (m.status != 0) return;  // 404: never set; anything else: no answer
+        char op[8];
+        if (NATSHeaders::get(m.headers, m.header_size, "KV-Operation", op, sizeof(op))) {
+            it->second(NULL);  // DEL or PURGE: the operator removed it
+            return;
+        }
+        std::string value(m.data != NULL ? m.data : "", m.size);
+        if (it->second(value.c_str())) report(prop.c_str(), value.c_str());  // the echo
+    }
+
     // On the client's task, once the server has accepted the connection.
     void connected() {
         xSemaphoreTake(lock, portMAX_DELAY);
         std::map<std::string, std::string> all = reported;
         xSemaphoreGive(lock);
         for (auto& kv : all) put_reported(kv.first, kv.second);
+
+        if (!desired.empty()) {
+            // Watch first, then read: a write between the two is seen by the
+            // watch, and a duplicate is harmless. The client restores the
+            // watch after a reconnect; the reads are done every time, for
+            // what changed while the device was away.
+            std::string prefix = "$KV.twin_desired." + twin_key("");
+            if (desired_watch < 0) {
+                desired_watch = client->kv_watch("twin_desired", (twin_key("") + ">").c_str(), [this, prefix](nats_msg_t m) {
+                    if (strncmp(m.subject, prefix.c_str(), prefix.size()) == 0) deliver(m.subject + prefix.size(), m);
+                });
+            }
+            for (auto& d : desired) {
+                std::string prop = d.first;
+                client->kv_get("twin_desired", twin_key(prop).c_str(), [this, prop](nats_msg_t m) { deliver(prop, m); });
+            }
+        }
         if (on_connect) on_connect();
     }
 
@@ -249,6 +284,25 @@ public:
         reported[prop] = json;
         xSemaphoreGive(lock);
         if (client != NULL && client->connected) put_reported(prop, json);
+        return true;
+    }
+
+    /**
+     * Desired state: cb gets the value operators set at thing.<code>.<prop>
+     * in the twin_desired bucket, on every connect (what changed while away)
+     * and whenever it changes. Return true to accept it: the layer echoes it
+     * to the same key in twin, which is what the console compares to say
+     * "differs". Return false to refuse it, and nothing is echoed. A deleted
+     * key calls cb(NULL). Register before start(). cb runs on the client's
+     * task: keep it short.
+     *
+     * Pair a desired key with an echo, never with a measurement: desired
+     * "setpoint" echoes "setpoint", while the measured temperature is a
+     * report() of its own.
+     */
+    bool on_desired(const char* prop, std::function<bool(const char*)> cb) {
+        if (client != NULL || !stone_detail::valid_prop(prop) || !cb) return false;
+        desired[prop] = cb;
         return true;
     }
 

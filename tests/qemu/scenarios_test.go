@@ -158,3 +158,61 @@ func TestReportedState(t *testing.T) {
 		t.Fatalf("history %v: want only 21.5 and the latest, 22.5", got)
 	}
 }
+
+// Phase 3: on_desired gets thing.<code>.<prop> from twin_desired: what was set
+// before it connected, then each change. An accepted value is echoed to twin,
+// a refused one is not, and a deleted key is delivered as NULL.
+func TestDesiredState(t *testing.T) {
+	a := startOperatorServer(t, nil)
+	twin := operatorKV(t, a, "twin")
+	desired := operatorKV(t, a, "twin_desired")
+	if _, err := desired.PutString("thing.S01.setpoint", "20"); err != nil {
+		t.Fatal(err)
+	}
+
+	d := bootDevice(t)
+	d.checkSockets()
+	d.must("desired setpoint 1")
+	d.must("desired mode 0")
+	thingAt(t, a, d)
+
+	want := func(prop, value string) {
+		t.Helper()
+		enc := "-"
+		if value != "" {
+			enc = b64(value)
+		}
+		if e := d.event("desired "+prop, 15*time.Second); e != "desired "+prop+" "+enc {
+			t.Fatalf("want desired %s %q, got: %s", prop, value, e)
+		}
+	}
+
+	want("setpoint", "20") // set before boot
+	waitValue(t, twin, "thing.S01.setpoint", "20")
+
+	if _, err := desired.PutString("thing.S01.setpoint", "21"); err != nil {
+		t.Fatal(err)
+	}
+	want("setpoint", "21") // set while running
+	waitValue(t, twin, "thing.S01.setpoint", "21")
+
+	if _, err := desired.PutString("thing.S01.mode", "eco"); err != nil {
+		t.Fatal(err)
+	}
+	want("mode", "eco")
+	// The device's puts arrive in order: once 22 is echoed, a mode echo
+	// would already be there.
+	if _, err := desired.PutString("thing.S01.setpoint", "22"); err != nil {
+		t.Fatal(err)
+	}
+	want("setpoint", "22")
+	waitValue(t, twin, "thing.S01.setpoint", "22")
+	if e, err := twin.Get("thing.S01.mode"); err != nats.ErrKeyNotFound {
+		t.Fatalf("a refused value was echoed: %v, %v", e, err)
+	}
+
+	if err := desired.Delete("thing.S01.setpoint"); err != nil {
+		t.Fatal(err)
+	}
+	want("setpoint", "")
+}

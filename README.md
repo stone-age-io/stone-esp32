@@ -5,7 +5,7 @@ platform, over [nats-esp32](https://github.com/stone-age-io/nats-esp32).
 
 nats-esp32 is a general-purpose NATS client. This is the thin layer on top that
 speaks the platform's conventions for a Thing: its identity, events under its
-subject prefix, and (coming) the digital twin, commands and health. Every
+subject prefix, the digital twin, and (coming) commands and health. Every
 convention here already exists for the platform's edge agent. This repo
 reproduces them on a microcontroller and invents none.
 
@@ -13,14 +13,14 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 
 ## Status
 
-**Phase 1 of 5: identity and events.** The plan is
+**Phase 3 of 5: identity, events and the twin.** The plan is
 `plans/esp32-platform-layer.md` in the platform repo.
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Identity from NVS, connect with the Thing's `.creds`, `publish()` | Tested in QEMU |
-| 2 | Reported state: `report()` into the `twin` bucket | Not started |
-| 3 | Desired state: `on_desired()` from `twin_desired`, echoed | Not started |
+| 2 | Reported state: `report()` into the `twin` bucket | Tested in QEMU |
+| 3 | Desired state: `on_desired()` from `twin_desired`, echoed | Tested in QEMU |
 | 4 | Commands and `health`, as a NATS micro service | Not started |
 | 5 | The example, the NATS role a Thing needs, tag 0.1.0 | Not started |
 
@@ -37,15 +37,26 @@ const char* error;
 if (!stone_config_from_nvs(&config, &error)) { ESP_LOGE(TAG, "%s", error); return; }
 
 static StoneThing thing(config);
+thing.on_desired("setpoint", [](const char* json) {  // before start()
+    if (json == NULL) return false;                    // the operator deleted it
+    return set_setpoint(atof(json));                   // true: echoed to twin
+});
 thing.start();  // connects; the client then runs, and reconnects, on its own task
 
 thing.publish("events.door", "{\"open\":true}");  // -> <prefix>.events.door
+thing.report("temp", "21.5");                      // -> twin, thing.<code>.temp
 ```
 
 `start()` returns false for a configuration that cannot work (`thing.nats()`
 is then NULL and `thing.error()` says why), or when it is not connected
 within its wait. In the second case the client keeps trying. `thing.nats()`
 is the nats-esp32 client, for anything this layer does not do.
+
+The twin uses the console's two buckets, `twin` (the device writes) and
+`twin_desired` (operators write), both keyed `thing.<code>.<prop>`. A report
+made while disconnected is kept, and only the latest per prop is sent on
+reconnect. Desired values are read on every connect, then watched; the
+callback runs on the client's task.
 
 `example/` is a complete app: Wi-Fi from menuconfig, then an event every 30
 seconds.
