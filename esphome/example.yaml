@@ -36,3 +36,21 @@ stone_esp32:
   prefix: sensor.S01
   servers: tls://nats.example.com:4222
   creds: !secret stone_creds
+
+sensor:
+  # Reported state: the signal strength, in the twin as thing.S01.rssi.
+  - platform: wifi_signal
+    name: rssi
+    update_interval: 60s
+    on_value:
+      - stone_esp32.report:
+          prop: rssi
+          json: !lambda 'return to_string((int) x);'
+
+interval:
+  # An event: sensor.S01.events.heartbeat.
+  - interval: 60s
+    then:
+      - stone_esp32.publish:
+          suffix: events.heartbeat
+          data: '{}'

@@ -3,6 +3,7 @@
 # the library's, include/stone_esp32.h at the root of this repo.
 from pathlib import Path
 
+from esphome import automation
 import esphome.codegen as cg
 from esphome.components.esp32 import add_idf_component, require_certificate_bundle
 import esphome.config_validation as cv
@@ -16,6 +17,10 @@ CONF_PREFIX = "prefix"
 CONF_SERVERS = "servers"
 CONF_CREDS = "creds"
 CONF_CA = "ca"
+CONF_PROP = "prop"
+CONF_JSON = "json"
+CONF_SUFFIX = "suffix"
+CONF_DATA = "data"
 
 stone_esp32_ns = cg.esphome_ns.namespace("stone_esp32")
 StoneComponent = stone_esp32_ns.class_("StoneComponent", cg.Component)
@@ -54,3 +59,43 @@ async def to_code(config):
     # ESPHome leaves the bundle out unless asked. The library checks a tls://
     # server against it when the YAML gives no CA.
     require_certificate_bundle()
+
+
+# A bare literal is ambiguous between std::string and const char*, as in
+# ESPHome's own mqtt.publish.
+def _std_string(config, value):
+    return f"std::string({automation.flash_string(config, value)})"
+
+
+# stone_esp32.report: reported state, the library's report(). The value is
+# JSON: a number as is, a string in quotes.
+automation.register_apply_action(
+    "stone_esp32.report",
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(StoneComponent),
+            cv.Required(CONF_PROP): cv.templatable(cv.string_strict),
+            cv.Required(CONF_JSON): cv.templatable(cv.string),
+        }
+    ),
+    automation.ApplyCall(
+        "report({}, {})",
+        ((CONF_PROP, "std::string", _std_string), (CONF_JSON, "std::string", _std_string)),
+    ),
+)
+
+# stone_esp32.publish: an event on <prefix>.<suffix>, the library's publish().
+automation.register_apply_action(
+    "stone_esp32.publish",
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(StoneComponent),
+            cv.Required(CONF_SUFFIX): cv.templatable(cv.string_strict),
+            cv.Required(CONF_DATA): cv.templatable(cv.string),
+        }
+    ),
+    automation.ApplyCall(
+        "publish({}, {})",
+        ((CONF_SUFFIX, "std::string", _std_string), (CONF_DATA, "std::string", _std_string)),
+    ),
+)
