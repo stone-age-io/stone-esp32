@@ -167,13 +167,24 @@ func startOperatorServer(t *testing.T, p *pki) *account {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// JetStream in operator mode needs a system account.
+	sys, _ := nkeys.CreateAccount()
+	sysPub, _ := sys.PublicKey()
+	sysJWT, err := jwt.NewAccountClaims(sysPub).Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
 	resolver := &server.MemAccResolver{}
 	if err := resolver.Store(accPub, accJWT); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolver.Store(sysPub, sysJWT); err != nil {
 		t.Fatal(err)
 	}
 	s := startServer(t, func(o *server.Options) {
 		o.TrustedOperators = []*jwt.OperatorClaims{opClaims}
 		o.AccountResolver = resolver
+		o.SystemAccount = sysPub
 		o.JetStream = true
 		o.StoreDir = t.TempDir()
 		if p != nil {

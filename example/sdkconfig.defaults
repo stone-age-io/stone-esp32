@@ -6,3 +6,6 @@ CONFIG_EXAMPLE_CONNECT_IPV6=n
 # tls:// without a CA in NVS checks the server against this bundle.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
+
+# The app is over 1 MB: the default partition table's app slot is 1 MB.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
