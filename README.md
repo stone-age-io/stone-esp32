@@ -13,7 +13,7 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 
 ## Status
 
-**Phase 4 of 5: identity, events, the twin, commands and health.** The plan is
+**All five phases are done and tested in QEMU. It has not yet run on a board.** The plan is
 `plans/esp32-platform-layer.md` in the platform repo.
 
 | Phase | What | State |
@@ -22,9 +22,10 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 2 | Reported state: `report()` into the `twin` bucket | Tested in QEMU |
 | 3 | Desired state: `on_desired()` from `twin_desired`, echoed | Tested in QEMU |
 | 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
-| 5 | The example, the NATS role a Thing needs, tag 0.1.0 | Not started |
+| 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
-It depends on a pinned nats-esp32 commit until that tags 2.0.0.
+It depends on a pinned nats-esp32 commit until that tags 2.0.0. Both tag (this
+one 0.1.0) once the boards have run nats-esp32's release checklist.
 
 ## Usage
 
@@ -41,9 +42,9 @@ thing.on_desired("setpoint", [](const char* json) {  // before start()
     if (json == NULL) return false;                    // the operator deleted it
     return set_setpoint(atof(json));                   // true: echoed to twin
 });
-thing.add_command("reboot", [](NATSServiceRequest& r) {  // <prefix>.cmd.reboot
+thing.add_command("blink", [](NATSServiceRequest& r) {  // <prefix>.cmd.blink
+    blink_led();
     r.respond("{}");
-    esp_restart();
 });
 thing.start();  // connects; the client then runs, and reconnects, on its own task
 
@@ -69,8 +70,34 @@ report shape (`ready`, `state`, `version`, `uptime`, `checks`), with a fixed
 set of checks: `heap`, `nats` (reconnections and the last disconnect reason)
 and `wifi` (RSSI). `version` is the app's, from `esp_app_get_description()`.
 
-`example/` is a complete app: Wi-Fi from menuconfig, then an event every 30
-seconds.
+`example/` is a complete app: Wi-Fi from menuconfig, a heartbeat event at an
+interval operators set as desired state, a reported value, and a `reboot`
+command.
+
+## The NATS role
+
+A Thing needs these permissions and no more. For Thing `S01` with prefix
+`sensor.S01`:
+
+| | Subject | For |
+|---|---|---|
+| Publish | `sensor.S01.>` | `publish()` |
+| Publish | `$KV.twin.thing.S01.>` | `report()` and the echo |
+| Publish | `$JS.API.DIRECT.GET.KV_twin_desired.$KV.twin_desired.thing.S01.>` | reading desired state |
+| Subscribe | `sensor.S01.cmd.>` | commands and `health` |
+| Subscribe | `$KV.twin_desired.thing.S01.>` | watching desired state |
+| Subscribe | `$SRV.>` | `$SRV.PING`, `INFO` and `STATS`, as the agent |
+| Subscribe | `_INBOX_S01.>` | replies: the layer sets the client's inbox prefix to `_INBOX_<code>` |
+| Responses | allowed, 1 per request | answering commands and `$SRV` |
+
+Every subject names the Thing's own code, so one Thing cannot write another's
+twin, read its desired state or its replies. That makes the list per Thing. Put
+it in the Thing's NATS user (its publish and subscribe permission fields), with
+a role that allows responses. A shared role with the code wildcarded
+(`$KV.twin.thing.*.>`) is simpler and lets every Thing of the type write
+every other's twin.
+
+The QEMU tests connect every Thing with exactly this list, so CI checks it.
 
 ## Provisioning
 

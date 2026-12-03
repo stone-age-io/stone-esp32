@@ -203,6 +203,37 @@ func startOperatorServer(t *testing.T, p *pki) *account {
 	return &account{t: t, s: s, key: acc}
 }
 
+// thing makes a Thing's .creds, with exactly the permissions the README's
+// NATS role lists, so every scenario checks that role.
+func (a *account) thing(code, prefix string) []byte {
+	a.t.Helper()
+	u, _ := nkeys.CreateUser()
+	pub, _ := u.PublicKey()
+	seed, _ := u.Seed()
+	c := jwt.NewUserClaims(pub)
+	c.Pub.Allow.Add(
+		prefix+".>",
+		"$KV.twin.thing."+code+".>",
+		"$JS.API.DIRECT.GET.KV_twin_desired.$KV.twin_desired.thing."+code+".>",
+	)
+	c.Sub.Allow.Add(
+		prefix+".cmd.>",
+		"$KV.twin_desired.thing."+code+".>",
+		"$SRV.>",
+		"_INBOX_"+code+".>",
+	)
+	c.Resp = &jwt.ResponsePermission{MaxMsgs: 1}
+	userJWT, err := c.Encode(a.key)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	creds, err := jwt.FormatUserConfig(userJWT, seed)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return creds
+}
+
 // user makes a user in the account: its public key, JWT and .creds file.
 func (a *account) user() (pub, userJWT string, seed, creds []byte) {
 	a.t.Helper()

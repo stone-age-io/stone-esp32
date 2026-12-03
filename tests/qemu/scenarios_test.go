@@ -31,7 +31,7 @@ func TestIdentityFromNVS(t *testing.T) {
 	a := startOperatorServer(t, p)
 	_, peerJWT, peerSeed, _ := a.user()
 	peer := a.s.peer(t, nats.UserJWTAndSeed(peerJWT, string(peerSeed)))
-	_, _, _, creds := a.user()
+	creds := a.thing("S01", "sensor.S01")
 
 	d := bootDevice(t)
 	d.checkSockets()
@@ -81,10 +81,10 @@ func TestBadIdentityRefused(t *testing.T) {
 }
 
 // thingAt provisions and starts a Thing on a plain server: code S01, prefix
-// sensor.S01, its own .creds.
+// sensor.S01, its own .creds with the README's role.
 func thingAt(t *testing.T, a *account, d *device) {
 	t.Helper()
-	_, _, _, creds := a.user()
+	creds := a.thing("S01", "sensor.S01")
 	provision(d, map[string]string{
 		"creds":   string(creds),
 		"code":    "S01",

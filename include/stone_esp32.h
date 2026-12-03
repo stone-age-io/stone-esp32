@@ -378,6 +378,14 @@ public:
             client = NULL;
             return false;
         }
+        // Replies to its own inbox, so a role can let it read only its own:
+        // the README's NATS role.
+        if (!client->set_inbox_prefix(("_INBOX_" + config.code).c_str())) {
+            error_ = "the code cannot be part of a NATS subject";
+            delete client;
+            client = NULL;
+            return false;
+        }
         if (!client->connect(wait_ms)) {
             error_ = client->last_error_string();
             return false;
