@@ -6,6 +6,7 @@ package qemu_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -233,12 +234,28 @@ type health struct {
 	} `json:"checks"`
 }
 
+// request asks the device, and asks again while nobody is subscribed: the
+// device says connected once it has sent its SUBs, and over QEMU's network
+// they can reach the server after a request the test sends at once.
+func request(t *testing.T, nc *nats.Conn, subject string, data []byte) *nats.Msg {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		m, err := nc.Request(subject, data, 10*time.Second)
+		if errors.Is(err, nats.ErrNoResponders) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", subject, err)
+		}
+		return m
+	}
+}
+
 func askHealth(t *testing.T, nc *nats.Conn) health {
 	t.Helper()
-	m, err := nc.Request("sensor.S01.cmd.health", nil, 10*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := request(t, nc, "sensor.S01.cmd.health", nil)
 	var h health
 	if err := json.Unmarshal(m.Data, &h); err != nil {
 		t.Fatalf("%v: %s", err, m.Data)
@@ -263,10 +280,7 @@ func TestCommandsAndHealth(t *testing.T) {
 	thingAt(t, a, d)
 	nc := peer()
 
-	m, err := nc.Request("$SRV.INFO.stone-esp32", nil, 10*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := request(t, nc, "$SRV.INFO.stone-esp32", nil)
 	var info micro.Info
 	if err := json.Unmarshal(m.Data, &info); err != nil {
 		t.Fatal(err)
@@ -286,8 +300,8 @@ func TestCommandsAndHealth(t *testing.T) {
 		t.Fatalf("subjects %v", subjects)
 	}
 
-	if m, err := nc.Request("sensor.S01.cmd.echo", []byte("hi"), 10*time.Second); err != nil || string(m.Data) != "hi" {
-		t.Fatalf("echo: %v, %v", m, err)
+	if m := request(t, nc, "sensor.S01.cmd.echo", []byte("hi")); string(m.Data) != "hi" {
+		t.Fatalf("echo: %q", m.Data)
 	}
 
 	h := askHealth(t, nc)
