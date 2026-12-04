@@ -24,8 +24,8 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
 | 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
-It depends on a pinned nats-esp32 commit until that tags 2.0.0. Both tag (this
-one 0.1.0) once the boards have run nats-esp32's release checklist.
+It depends on a pinned nats-esp32 commit until that tags 2.0.0. This one tags
+0.1.0 after that, once a board has run the release checklist below.
 
 The ESPHome component (below) is phase 6, in four steps. The plan is
 `plans/esp32-esphome.md` in the platform repo. It has not yet run on a board,
@@ -218,6 +218,37 @@ run against a board; the QEMU tests write the same keys through the NVS API.
 `tests/qemu/` runs the layer on an emulated ESP32 against a real `nats-server`
 in operator mode, on ESP-IDF 5.5 and 6.0, on every push. CI also builds the
 example for ESP32, ESP32-C3, ESP32-S3 and ESP32-C6.
+
+## Releasing
+
+### Release checklist
+
+This checks what QEMU cannot: the provisioning commands, the certificate bundle,
+and Wi-Fi. nats-esp32's own checklist covers the client. Run it on one board,
+with `example/` for Thing `S01` and prefix `sensor.S01`:
+
+1. **Provisioning.** Write NVS with the CSV and the two commands under
+   Provisioning, with no `ca` key and a `tls://` server whose certificate a
+   public CA issued. The log shows `Thing S01, publishing on sensor.S01.>`. If
+   no such server is at hand, add `ca`, and note that the bundle went unchecked.
+2. **Service and health.** `nats micro info stone-esp32` shows metadata
+   `code` `S01`. `nats request sensor.S01.cmd.health ''` shows the `wifi` check with
+   an RSSI.
+3. **Twin.** `thing.S01.free_heap` appears in the `twin` bucket. Set desired
+   `interval` to `10`: heartbeats come every 10 s, and `10` is echoed. Set it to
+   `1`: it is refused, and the console shows it differs.
+4. **Reboot.** `nats request sensor.S01.cmd.reboot ''` replies
+   `{"rebooting":true}`. The device restarts, reconnects and reports
+   `free_heap` again.
+
+### Tagging
+
+1. **0.1.0**, after nats-esp32 tags `v2.0.0`. In `idf_component.yml`, set the
+   nats-esp32 pin to `version: "v2.0.0"` and `version:` to `0.1.0`, the same
+   as `STONE_ESP32_VERSION`. Commit, wait for CI to pass, then tag `v0.1.0`.
+2. **0.2.0**, after the ESPHome board checklist passes. Set `version:` and
+   `STONE_ESP32_VERSION` to `0.2.0`, then commit, wait for CI to pass, and tag
+   `v0.2.0`. That is the tag the ESPHome section's `source:` names.
 
 ## License
 

@@ -34,16 +34,16 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 
-/**
- * Who this device is on the platform. stone_config_from_nvs() fills it from
- * NVS namespace "stone", or the application fills it itself.
- */
 /** This layer's version, which is also its micro service's version. */
 #define STONE_ESP32_VERSION "0.1.0"
 
 /** The micro service every Thing runs; the agent's is "stone-agent". */
 #define STONE_ESP32_SERVICE "stone-esp32"
 
+/**
+ * Who this device is on the platform. stone_config_from_nvs() fills it from
+ * NVS namespace "stone", or the application fills it itself.
+ */
 struct StoneConfig {
     std::string creds;    // the Thing's .creds file, as the console downloads it
     std::string code;     // the Thing's code, e.g. "S01"
