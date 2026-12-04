@@ -27,8 +27,16 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 It depends on a pinned nats-esp32 commit until that tags 2.0.0. Both tag (this
 one 0.1.0) once the boards have run nats-esp32's release checklist.
 
-The ESPHome component (below) compiles in CI for the same four chips and has
-not yet run on a board. It ships in 0.2.0, after its own checklist.
+The ESPHome component (below) is phase 6, in four steps. The plan is
+`plans/esp32-esphome.md` in the platform repo. It has not yet run on a board,
+and ships in 0.2.0, after its own checklist.
+
+| Step | What | State |
+|---|---|---|
+| 6.1 | The component connects; CI compiles it, also from git as users get it | Compiles in CI |
+| 6.2 | `stone_esp32.report` and `stone_esp32.publish` | Compiles in CI |
+| 6.3 | `desired:` and `commands:`, run in ESPHome's loop | Compiles in CI |
+| 6.4 | The ESPHome section below, its board checklist, `x` in commands, `stone_esp32.connected` | Written; the checklist has not run |
 
 ## Usage
 
