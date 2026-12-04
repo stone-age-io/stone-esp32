@@ -11,6 +11,34 @@ void StoneComponent::setup() {
   this->thing_ = new StoneThing(this->config_);  // copies the config
   stone_detail::scrub(this->config_.creds);      // the Thing holds its own copy
 
+  // Registered before start(), as the library requires.
+  for (size_t i = 0; i < this->desired_.size(); i++) {
+    // false: the loop decides, and echoes what it accepts.
+    bool ok = this->thing_->on_desired(this->desired_[i].first.c_str(), [this, i](const char *json) {
+      this->queue_({i, false, json == nullptr, json != nullptr ? json : ""});
+      return false;
+    });
+    if (!ok) {
+      ESP_LOGE(TAG, "desired \"%s\" is not a twin property name", this->desired_[i].first.c_str());
+      this->mark_failed();
+      return;
+    }
+  }
+  for (size_t i = 0; i < this->commands_.size(); i++) {
+    // The reply goes now, on the client's task: waiting there for the loop
+    // would stall the client.
+    bool ok = this->thing_->add_command(this->commands_[i].first.c_str(), [this, i](NATSServiceRequest &r) {
+      this->queue_({i, true, false, ""});
+      r.respond("{}");
+    });
+    if (!ok) {
+      ESP_LOGE(TAG, "command \"%s\": a name is letters, digits, - and _, and not health",
+               this->commands_[i].first.c_str());
+      this->mark_failed();
+      return;
+    }
+  }
+
   // start(0) does not wait: setup() must not block. If the network is not up
   // yet, the client keeps trying on its own task, as after any disconnect.
   if (!this->thing_->start(0)) {
@@ -20,6 +48,28 @@ void StoneComponent::setup() {
       return;
     }
     ESP_LOGD(TAG, "Not connected yet (%s): the client keeps trying", this->thing_->error());
+  }
+}
+
+void StoneComponent::loop() {
+  std::vector<Pending> run;
+  {
+    std::lock_guard<std::mutex> guard(this->lock_);
+    if (this->pending_.empty())
+      return;
+    run.swap(this->pending_);
+  }
+  for (auto &p : run) {
+    if (p.command) {
+      this->commands_[p.index].second->trigger();
+      continue;
+    }
+    auto &d = this->desired_[p.index];
+    bool accepted = d.second(p.deleted ? nullptr : p.value.c_str());
+    // The echo the library would have made: the same prop, the same value.
+    // A delete is not echoed, as in the library.
+    if (accepted && !p.deleted)
+      this->thing_->report(d.first.c_str(), p.value.c_str());
   }
 }
 

@@ -7,7 +7,7 @@ from esphome import automation
 import esphome.codegen as cg
 from esphome.components.esp32 import add_idf_component, require_certificate_bundle
 import esphome.config_validation as cv
-from esphome.const import CONF_ID
+from esphome.const import CONF_ID, CONF_LAMBDA, CONF_NAME, CONF_TRIGGER_ID
 
 CODEOWNERS = []
 DEPENDENCIES = ["network"]
@@ -21,6 +21,8 @@ CONF_PROP = "prop"
 CONF_JSON = "json"
 CONF_SUFFIX = "suffix"
 CONF_DATA = "data"
+CONF_DESIRED = "desired"
+CONF_COMMANDS = "commands"
 
 stone_esp32_ns = cg.esphome_ns.namespace("stone_esp32")
 StoneComponent = stone_esp32_ns.class_("StoneComponent", cg.Component)
@@ -38,6 +40,23 @@ CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_SERVERS): cv.string_strict,
             cv.Required(CONF_CREDS): cv.sensitive(cv.string_strict),
             cv.Optional(CONF_CA): cv.string_strict,
+            # on_desired(): the lambda gets json, nullptr when the key is
+            # deleted, and returns true to accept it (echoed to the twin).
+            cv.Optional(CONF_DESIRED, default=[]): cv.ensure_list(
+                cv.Schema(
+                    {
+                        cv.Required(CONF_PROP): cv.string_strict,
+                        cv.Required(CONF_LAMBDA): cv.returning_lambda,
+                    }
+                )
+            ),
+            # add_command(): replies {} at once, then runs the actions.
+            cv.Optional(CONF_COMMANDS): automation.validate_automation(
+                {
+                    cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(automation.Trigger.template()),
+                    cv.Required(CONF_NAME): cv.string_strict,
+                }
+            ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
@@ -54,6 +73,15 @@ async def to_code(config):
     cg.add(var.set_creds(config[CONF_CREDS]))
     if CONF_CA in config:
         cg.add(var.set_ca(config[CONF_CA]))
+    for conf in config[CONF_DESIRED]:
+        fn = await cg.process_lambda(
+            conf[CONF_LAMBDA], [(cg.const_char_ptr, "json")], return_type=cg.bool_
+        )
+        cg.add(var.add_desired(conf[CONF_PROP], fn))
+    for conf in config.get(CONF_COMMANDS, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID])
+        await automation.build_automation(trigger, [], conf)
+        cg.add(var.add_command(conf[CONF_NAME], trigger))
     # Its own idf_component.yml brings the pinned nats-esp32.
     add_idf_component(name="stone-esp32", path=str(REPO_ROOT))
     # ESPHome leaves the bundle out unless asked. The library checks a tls://

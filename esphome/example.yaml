@@ -32,10 +32,33 @@ external_components:
       path: components
 
 stone_esp32:
+  id: stone
   code: S01
   prefix: sensor.S01
   servers: tls://nats.example.com:4222
   creds: !secret stone_creds
+
+  desired:
+    # Whether to send the heartbeat, set in the console: true or false.
+    - prop: heartbeat
+      lambda: |-
+        if (json == nullptr) return false;  // deleted: keep the current one
+        if (strcmp(json, "true") == 0) id(heartbeat_on) = true;
+        else if (strcmp(json, "false") == 0) id(heartbeat_on) = false;
+        else return false;  // refused: not echoed, so the console shows it differs
+        return true;
+
+  commands:
+    # sensor.S01.cmd.restart
+    - name: restart
+      then:
+        - delay: 500ms
+        - lambda: 'App.safe_reboot();'
+
+globals:
+  - id: heartbeat_on
+    type: bool
+    initial_value: 'true'
 
 sensor:
   # Reported state: the signal strength, in the twin as thing.S01.rssi.
@@ -48,9 +71,13 @@ sensor:
           json: !lambda 'return to_string((int) x);'
 
 interval:
-  # An event: sensor.S01.events.heartbeat.
+  # An event, sensor.S01.events.heartbeat, while heartbeat is true.
   - interval: 60s
     then:
-      - stone_esp32.publish:
-          suffix: events.heartbeat
-          data: '{}'
+      - if:
+          condition:
+            lambda: 'return id(heartbeat_on);'
+          then:
+            - stone_esp32.publish:
+                suffix: events.heartbeat
+                data: '{}'

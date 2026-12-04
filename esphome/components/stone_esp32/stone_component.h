@@ -2,8 +2,12 @@
 // and a file of that name here would hide the library's header.
 #pragma once
 
+#include <functional>
+#include <mutex>
 #include <string>
+#include <vector>
 
+#include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "stone_esp32.h"
 
@@ -17,8 +21,13 @@ class StoneComponent : public Component {
   void set_servers(const std::string &v) { this->config_.servers = v; }
   void set_creds(const std::string &v) { this->config_.creds = v; }
   void set_ca(const std::string &v) { this->config_.ca = v; }
+  void add_desired(const std::string &prop, std::function<bool(const char *)> fn) {
+    this->desired_.push_back({prop, std::move(fn)});
+  }
+  void add_command(const std::string &name, Trigger<> *trigger) { this->commands_.push_back({name, trigger}); }
 
   void setup() override;
+  void loop() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
 
@@ -37,6 +46,24 @@ class StoneComponent : public Component {
  protected:
   StoneConfig config_;
   StoneThing *thing_{nullptr};
+  std::vector<std::pair<std::string, std::function<bool(const char *)>>> desired_;
+  std::vector<std::pair<std::string, Trigger<> *>> commands_;
+
+  // The hand-off. The library calls back on the client's task, and ESPHome
+  // entities may be touched only from its loop: the callbacks queue, and
+  // loop() runs what they queued.
+  struct Pending {
+    size_t index;       // into desired_, or commands_ when command is true
+    bool command;
+    bool deleted;       // desired: the key was deleted
+    std::string value;  // desired: the JSON
+  };
+  std::mutex lock_;
+  std::vector<Pending> pending_;
+  void queue_(Pending p) {
+    std::lock_guard<std::mutex> guard(this->lock_);
+    this->pending_.push_back(std::move(p));
+  }
 };
 
 }  // namespace stone_esp32
