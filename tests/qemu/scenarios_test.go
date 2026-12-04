@@ -218,6 +218,28 @@ func TestDesiredState(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("setpoint", "")
+
+	// Changed while away. The value is put as soon as the server is back,
+	// on a fresh connection, while the device is still waiting out its
+	// reconnect backoff: so the get on connect delivers it, not the watch.
+	a.s.stop()
+	d.event("disconnected", 15*time.Second)
+	a.s.start(t)
+	_, peerJWT, peerSeed, _ := a.user()
+	js, err := a.s.peer(t, nats.UserJWTAndSeed(peerJWT, string(peerSeed))).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := js.KeyValue("twin_desired")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := back.PutString("thing.S01.setpoint", "23"); err != nil {
+		t.Fatal(err)
+	}
+	d.event("connected", 45*time.Second)
+	want("setpoint", "23")
+	waitValue(t, twin, "thing.S01.setpoint", "23")
 }
 
 // health is the agent's report shape (agent internal/health/health.go).
