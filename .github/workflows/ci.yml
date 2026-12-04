@@ -45,6 +45,14 @@ jobs:
           # Not a credential: the build only needs the strings to exist.
           printf 'wifi_ssid: ci\nwifi_password: ci-password\nstone_creds: ci\n' > secrets.yaml
           esphome -s board ${{ matrix.board }} compile example.yaml
+      - name: Compile it as users get it, from git at this commit
+        if: matrix.board == 'esp32dev'
+        working-directory: esphome
+        shell: bash
+        run: |
+          sed -i -e "s|      type: local|      type: git\n      url: https://github.com/${{ github.repository }}\n      ref: ${{ github.sha }}|" -e "/      path: components/d" example.yaml
+          grep -A4 "^external_components" example.yaml
+          esphome compile example.yaml
 
   qemu:
     # Both ESP-IDF lines: 6.0 brings mbedTLS 4.

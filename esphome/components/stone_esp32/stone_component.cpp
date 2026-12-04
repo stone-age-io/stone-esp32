@@ -28,7 +28,7 @@ void StoneComponent::setup() {
     // The reply goes now, on the client's task: waiting there for the loop
     // would stall the client.
     bool ok = this->thing_->add_command(this->commands_[i].first.c_str(), [this, i](NATSServiceRequest &r) {
-      this->queue_({i, true, false, ""});
+      this->queue_({i, true, false, std::string(r.data() != nullptr ? r.data() : "", r.size())});
       r.respond("{}");
     });
     if (!ok) {
@@ -61,7 +61,7 @@ void StoneComponent::loop() {
   }
   for (auto &p : run) {
     if (p.command) {
-      this->commands_[p.index].second->trigger();
+      this->commands_[p.index].second->trigger(p.value);
       continue;
     }
     auto &d = this->desired_[p.index];
@@ -83,6 +83,10 @@ void StoneComponent::dump_config() {
                 "  CA: %s",
                 this->config_.code.c_str(), this->config_.prefix.c_str(), this->config_.servers.c_str(),
                 this->config_.ca.empty() ? "the certificate bundle" : "from the YAML");
+  for (auto &d : this->desired_)
+    ESP_LOGCONFIG(TAG, "  Desired: %s", d.first.c_str());
+  for (auto &c : this->commands_)
+    ESP_LOGCONFIG(TAG, "  Command: %s.cmd.%s", this->config_.prefix.c_str(), c.first.c_str());
 }
 
 }  // namespace stone_esp32

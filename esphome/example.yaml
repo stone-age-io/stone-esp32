@@ -54,6 +54,12 @@ stone_esp32:
       then:
         - delay: 500ms
         - lambda: 'App.safe_reboot();'
+    # sensor.S01.cmd.say: logs what the request carried, as x.
+    - name: say
+      then:
+        - logger.log:
+            format: "say: %s"
+            args: [x.c_str()]
 
 globals:
   - id: heartbeat_on
@@ -71,12 +77,15 @@ sensor:
           json: !lambda 'return to_string((int) x);'
 
 interval:
-  # An event, sensor.S01.events.heartbeat, while heartbeat is true.
+  # An event, sensor.S01.events.heartbeat, while heartbeat is true and the
+  # Thing is connected.
   - interval: 60s
     then:
       - if:
           condition:
-            lambda: 'return id(heartbeat_on);'
+            and:
+              - stone_esp32.connected:
+              - lambda: 'return id(heartbeat_on);'
           then:
             - stone_esp32.publish:
                 suffix: events.heartbeat

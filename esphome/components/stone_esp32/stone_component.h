@@ -24,7 +24,9 @@ class StoneComponent : public Component {
   void add_desired(const std::string &prop, std::function<bool(const char *)> fn) {
     this->desired_.push_back({prop, std::move(fn)});
   }
-  void add_command(const std::string &name, Trigger<> *trigger) { this->commands_.push_back({name, trigger}); }
+  void add_command(const std::string &name, Trigger<std::string> *trigger) {
+    this->commands_.push_back({name, trigger});
+  }
 
   void setup() override;
   void loop() override;
@@ -40,6 +42,11 @@ class StoneComponent : public Component {
     return this->thing_ != nullptr && this->thing_->publish(suffix.c_str(), data.c_str());
   }
 
+  // The stone_esp32.connected condition.
+  bool is_connected() {
+    return this->thing_ != nullptr && this->thing_->nats() != nullptr && this->thing_->nats()->connected;
+  }
+
   // The library, for anything the YAML does not do. NULL until setup().
   StoneThing *thing() { return this->thing_; }
 
@@ -47,7 +54,7 @@ class StoneComponent : public Component {
   StoneConfig config_;
   StoneThing *thing_{nullptr};
   std::vector<std::pair<std::string, std::function<bool(const char *)>>> desired_;
-  std::vector<std::pair<std::string, Trigger<> *>> commands_;
+  std::vector<std::pair<std::string, Trigger<std::string> *>> commands_;
 
   // The hand-off. The library calls back on the client's task, and ESPHome
   // entities may be touched only from its loop: the callbacks queue, and
@@ -56,7 +63,7 @@ class StoneComponent : public Component {
     size_t index;       // into desired_, or commands_ when command is true
     bool command;
     bool deleted;       // desired: the key was deleted
-    std::string value;  // desired: the JSON
+    std::string value;  // desired: the JSON; command: the request's data
   };
   std::mutex lock_;
   std::vector<Pending> pending_;

@@ -50,10 +50,13 @@ CONFIG_SCHEMA = cv.All(
                     }
                 )
             ),
-            # add_command(): replies {} at once, then runs the actions.
+            # add_command(): replies {} at once, then runs the actions, with
+            # the request's data as x.
             cv.Optional(CONF_COMMANDS): automation.validate_automation(
                 {
-                    cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(automation.Trigger.template()),
+                    cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(
+                        automation.Trigger.template(cg.std_string)
+                    ),
                     cv.Required(CONF_NAME): cv.string_strict,
                 }
             ),
@@ -80,7 +83,7 @@ async def to_code(config):
         cg.add(var.add_desired(conf[CONF_PROP], fn))
     for conf in config.get(CONF_COMMANDS, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID])
-        await automation.build_automation(trigger, [], conf)
+        await automation.build_automation(trigger, [(cg.std_string, "x")], conf)
         cg.add(var.add_command(conf[CONF_NAME], trigger))
     # Its own idf_component.yml brings the pinned nats-esp32.
     add_idf_component(name="stone-esp32", path=str(REPO_ROOT))
@@ -110,6 +113,13 @@ automation.register_apply_action(
         "report({}, {})",
         ((CONF_PROP, "std::string", _std_string), (CONF_JSON, "std::string", _std_string)),
     ),
+)
+
+# stone_esp32.connected: true while the client is connected.
+automation.register_apply_condition(
+    "stone_esp32.connected",
+    cv.Schema({cv.GenerateID(): cv.use_id(StoneComponent)}),
+    "is_connected()",
 )
 
 # stone_esp32.publish: an event on <prefix>.<suffix>, the library's publish().
