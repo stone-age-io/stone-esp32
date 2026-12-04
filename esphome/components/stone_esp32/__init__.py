@@ -85,8 +85,10 @@ async def to_code(config):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID])
         await automation.build_automation(trigger, [(cg.std_string, "x")], conf)
         cg.add(var.add_command(conf[CONF_NAME], trigger))
-    # Its own idf_component.yml brings the pinned nats-esp32.
-    add_idf_component(name="stone-esp32", path=str(REPO_ROOT))
+    # Its own idf_component.yml brings the pinned nats-esp32. ESP-IDF names a
+    # path dependency after its directory, and ESPHome clones a git source
+    # into a directory named by a hash, so the name is whatever that is.
+    add_idf_component(name=REPO_ROOT.name, path=str(REPO_ROOT))
     # ESPHome leaves the bundle out unless asked. The library checks a tls://
     # server against it when the YAML gives no CA.
     require_certificate_bundle()
