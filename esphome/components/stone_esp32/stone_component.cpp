@@ -55,8 +55,12 @@ void StoneComponent::loop() {
   std::vector<Pending> run;
   {
     std::lock_guard<std::mutex> guard(this->lock_);
-    if (this->pending_.empty())
+    if (this->pending_.empty()) {
+      // Nothing to run: off until queue_() turns it on. A queue_() after the
+      // check above still turns it on, at the next pass.
+      this->disable_loop();
       return;
+    }
     run.swap(this->pending_);
   }
   for (auto &p : run) {

@@ -68,8 +68,13 @@ class StoneComponent : public Component {
   std::mutex lock_;
   std::vector<Pending> pending_;
   void queue_(Pending p) {
-    std::lock_guard<std::mutex> guard(this->lock_);
-    this->pending_.push_back(std::move(p));
+    {
+      std::lock_guard<std::mutex> guard(this->lock_);
+      this->pending_.push_back(std::move(p));
+    }
+    // loop() turns itself off when the queue is empty. This turns it back on
+    // at the next pass, and is safe from the client's task.
+    this->enable_loop_soon_any_context();
   }
 };
 
