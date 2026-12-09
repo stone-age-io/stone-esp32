@@ -189,8 +189,16 @@ The identity lives in NVS namespace `stone`:
 | `creds` | The Thing's `.creds` file, downloaded from the console |
 | `code` | The Thing's code, e.g. `S01` |
 | `prefix` | Its resolved subject prefix, e.g. `sensor.S01` (by default `{thing_type_code}.{thing}`) |
-| `servers` | Comma-separated: `tls://host:port` or `nats://host:port`, all the same scheme |
-| `ca` | Optional PEM CA for `tls://`. Without it, ESP-IDF's certificate bundle checks the server |
+| `servers` | Comma-separated: `nats://`, `tls://`, `ws://` or `wss://host:port`, all the same scheme |
+| `ca` | Optional PEM CA for `tls://` and `wss://`. Without it, ESP-IDF's certificate bundle checks the server |
+
+`ws://` and `wss://` dial the server's WebSocket listener, the one the console
+uses, rather than its client port. A URL may carry the path a reverse proxy
+routes on (`wss://host/nats`); without one it is `/`, as a browser dials. The
+port defaults to 4222 for `nats://` and `tls://`, 80 for `ws://` and 443 for
+`wss://`. Reach for WebSocket when TLS already terminates at a proxy holding a
+public certificate, or when a device's network lets out port 443 and nothing
+else.
 
 Write it with ESP-IDF's NVS partition generator, inside the ESP-IDF
 environment. A CSV:
@@ -219,6 +227,10 @@ run against a board; the QEMU tests write the same keys through the NVS API.
 in operator mode, on ESP-IDF 5.5 and 6.0, on every push. CI also builds the
 example for ESP32, ESP32-C3, ESP32-S3 and ESP32-C6.
 
+The scenarios dial `nats://`, `tls://` and `wss://`, so each transport is
+checked against a real server. Plain `ws://` is the same path with TLS off and
+has only been run by hand.
+
 ## Releasing
 
 ### Release checklist
@@ -228,9 +240,11 @@ and Wi-Fi. nats-esp32's own checklist covers the client. Run it on one board,
 with `example/` for Thing `S01` and prefix `sensor.S01`:
 
 1. **Provisioning.** Write NVS with the CSV and the two commands under
-   Provisioning, with no `ca` key and a `tls://` server whose certificate a
-   public CA issued. The log shows `Thing S01, publishing on sensor.S01.>`. If
-   no such server is at hand, add `ca`, and note that the bundle went unchecked.
+   Provisioning, with no `ca` key and a `tls://` or `wss://` server whose
+   certificate a public CA issued — a `wss://` endpoint behind a proxy that
+   terminates TLS counts, and is often the one already holding such a
+   certificate. The log shows `Thing S01, publishing on sensor.S01.>`. If no
+   such server is at hand, add `ca`, and note that the bundle went unchecked.
 2. **Service and health.** `nats micro info stone-esp32` shows metadata
    `code` `S01`. `nats request sensor.S01.cmd.health ''` shows the `wifi` check with
    an RSSI.

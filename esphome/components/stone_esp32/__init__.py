@@ -90,7 +90,7 @@ async def to_code(config):
     # into a directory named by a hash, so the name is whatever that is.
     add_idf_component(name=REPO_ROOT.name, path=str(REPO_ROOT))
     # ESPHome leaves the bundle out unless asked. The library checks a tls://
-    # server against it when the YAML gives no CA.
+    # or wss:// server against it when the YAML gives no CA.
     require_certificate_bundle()
 
 

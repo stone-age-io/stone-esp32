@@ -48,8 +48,8 @@ struct StoneConfig {
     std::string creds;    // the Thing's .creds file, as the console downloads it
     std::string code;     // the Thing's code, e.g. "S01"
     std::string prefix;   // its resolved subject prefix, e.g. "sensor.S01"
-    std::string servers;  // comma-separated URLs: nats://host:port or tls://host:port
-    std::string ca;       // optional PEM CA for tls://; without it, ESP-IDF's certificate bundle
+    std::string servers;  // comma-separated URLs: nats://, tls://, ws:// or wss://host:port[/path]
+    std::string ca;       // optional PEM CA for tls:// and wss://; without it, ESP-IDF's certificate bundle
 };
 
 namespace stone_detail {
@@ -274,12 +274,15 @@ class StoneThing {
         if (on_connect) on_connect();
     }
 
-    // Parses "nats://a:4222,tls://b:4222". Every URL has the same scheme,
-    // because TLS is one setting for the whole client.
-    bool parse_servers(std::vector<std::string>& hosts, std::vector<int>& ports, bool& tls) {
+    // Parses "nats://a:4222,tls://b:4222", or "wss://host[:443][/path]". Every
+    // URL has the same scheme, because the transport and TLS are one setting
+    // for the whole client. A ws:// or wss:// URL may carry the path Caddy or
+    // another proxy routes on; without one it is "/", as a browser dials.
+    bool parse_servers(std::vector<std::string>& hosts, std::vector<int>& ports,
+                       std::vector<std::string>& paths, bool& tls, bool& websocket) {
         const std::string& s = config.servers;
         size_t start = 0;
-        int scheme = -1;  // 0 nats, 1 tls
+        int scheme = -1;  // 0 nats, 1 tls, 2 ws, 3 wss
         while (start <= s.size()) {
             size_t end = s.find(',', start);
             if (end == std::string::npos) end = s.size();
@@ -290,13 +293,24 @@ class StoneThing {
             if (url.empty()) continue;
 
             int this_scheme;
-            if (url.compare(0, 7, "nats://") == 0) { this_scheme = 0; url.erase(0, 7); }
-            else if (url.compare(0, 6, "tls://") == 0) { this_scheme = 1; url.erase(0, 6); }
-            else { error_ = "a server URL must start nats:// or tls://"; return false; }
-            if (scheme != -1 && scheme != this_scheme) { error_ = "server URLs mix nats:// and tls://"; return false; }
+            int default_port;
+            if (url.compare(0, 7, "nats://") == 0) { this_scheme = 0; default_port = 4222; url.erase(0, 7); }
+            else if (url.compare(0, 6, "tls://") == 0) { this_scheme = 1; default_port = 4222; url.erase(0, 6); }
+            else if (url.compare(0, 5, "ws://") == 0) { this_scheme = 2; default_port = 80; url.erase(0, 5); }
+            else if (url.compare(0, 6, "wss://") == 0) { this_scheme = 3; default_port = 443; url.erase(0, 6); }
+            else { error_ = "a server URL must start nats://, tls://, ws:// or wss://"; return false; }
+            if (scheme != -1 && scheme != this_scheme) { error_ = "server URLs mix schemes"; return false; }
             scheme = this_scheme;
 
-            int port = 4222;
+            // The path, before the port: a host name never holds a slash.
+            std::string path = "/";
+            size_t slash = url.find('/');
+            if (slash != std::string::npos) {
+                path = url.substr(slash);
+                url.erase(slash);
+            }
+
+            int port = default_port;
             size_t colon = url.rfind(':');
             if (colon != std::string::npos) {
                 port = atoi(url.c_str() + colon + 1);
@@ -305,9 +319,11 @@ class StoneThing {
             if (url.empty() || port < 1 || port > 65535) { error_ = "a server URL has no host or a bad port"; return false; }
             hosts.push_back(url);
             ports.push_back(port);
+            paths.push_back(path);
         }
         if (hosts.empty()) { error_ = "no server URLs"; return false; }
-        tls = scheme == 1;
+        tls = scheme == 1 || scheme == 3;
+        websocket = scheme == 2 || scheme == 3;
         return true;
     }
 
@@ -345,12 +361,16 @@ public:
         if (client != NULL) { error_ = "already started"; return false; }
         std::vector<std::string> hosts;
         std::vector<int> ports;
+        std::vector<std::string> paths;
         bool tls = false;
-        if (!parse_servers(hosts, ports, tls)) return false;
+        bool websocket = false;
+        if (!parse_servers(hosts, ports, paths, tls, websocket)) return false;
 
         std::vector<nats_server_t> list;
         for (size_t i = 0; i < hosts.size(); i++) {
-            list.push_back({hosts[i].c_str(), ports[i], NATS_TRANSPORT_TCP, NULL});
+            list.push_back({hosts[i].c_str(), ports[i],
+                            websocket ? NATS_TRANSPORT_WEBSOCKET : NATS_TRANSPORT_TCP,
+                            websocket ? paths[i].c_str() : NULL});
         }
         nats_tls_config_t tls_config = {};
         if (tls) {
@@ -362,7 +382,18 @@ public:
                 tls_config.crt_bundle_attach = (void*)esp_crt_bundle_attach;
             }
         }
-        client = new NATS(list.data(), list.size(), NULL, NULL, tls ? &tls_config : NULL);  // copies what it keeps
+        if (websocket) {
+#ifdef CONFIG_ESP_WEBSOCKET_CLIENT_ENABLE
+            // Owns its transport, so it cannot be built with new NATS().
+            client = NATS::create_websocket(list.data(), list.size(), NULL, NULL, tls ? &tls_config : NULL);
+            if (client == NULL) { error_ = "the WebSocket transport could not be created"; return false; }
+#else
+            error_ = "ws:// needs esp_websocket_client, which this build does not have";
+            return false;
+#endif
+        } else {
+            client = new NATS(list.data(), list.size(), NULL, NULL, tls ? &tls_config : NULL);  // copies what it keeps
+        }
         client->on_connect = [this]() { connected(); };
         client->on_disconnect = [this](nats_disconnect_reason_t reason, const char* text) {
             disconnected_once = true;

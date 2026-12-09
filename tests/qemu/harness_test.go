@@ -93,7 +93,14 @@ func startServer(t *testing.T, mod func(*server.Options)) *testServer {
 		t.Fatal("nats-server did not start")
 	}
 	t.Cleanup(srv.Shutdown)
-	return &testServer{srv: srv, opts: opts, port: srv.Addr().(*net.TCPAddr).Port}
+	// nats-server publishes no accessor for the WebSocket listener, so the
+	// port the scenario picked is carried through from the options.
+	return &testServer{
+		srv:    srv,
+		opts:   opts,
+		port:   srv.Addr().(*net.TCPAddr).Port,
+		wsPort: opts.Websocket.Port,
+	}
 }
 
 // stop and start restart the server: start runs a fresh one with the same
@@ -152,7 +159,7 @@ type account struct {
 // startOperatorServer runs a server that trusts a fresh operator, with one
 // account in a memory resolver. With p, the server needs TLS, and a Go peer
 // trusts it: a Thing's connection, as on a real deployment.
-func startOperatorServer(t *testing.T, p *pki) *account {
+func startOperatorServer(t *testing.T, p *pki, mods ...func(*server.Options)) *account {
 	t.Helper()
 	op, _ := nkeys.CreateOperator()
 	opPub, _ := op.PublicKey()
@@ -195,6 +202,9 @@ func startOperatorServer(t *testing.T, p *pki) *account {
 		o.StoreDir = t.TempDir()
 		if p != nil {
 			p.withTLS(false)(o)
+		}
+		for _, mod := range mods {
+			mod(o)
 		}
 	})
 	if p != nil {
@@ -339,6 +349,40 @@ func (p *pki) withTLS(verify bool) func(*server.Options) {
 		}
 		if verify {
 			o.TLSConfig.ClientAuth = tls.RequireAndVerifyClientCert
+		}
+	}
+}
+
+// freePort reserves a port number by binding and releasing it. The WebSocket
+// listener needs its port before the server starts, because nats-server has
+// no accessor for the address it ends up on.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+// withWebSocket adds a wss:// listener holding the run's server certificate.
+// The client port is untouched, so a scenario can still use either.
+func withWebSocket(p *pki, port int) func(*server.Options) {
+	return func(o *server.Options) {
+		o.Websocket.Host = "0.0.0.0"
+		o.Websocket.Port = port
+		o.Websocket.HandshakeTimeout = handshakeTimeout
+		pair, err := tls.X509KeyPair(p.server.certPEM, p.server.keyPEM)
+		if err != nil {
+			panic(err)
+		}
+		o.Websocket.TLSConfig = &tls.Config{
+			Certificates: []tls.Certificate{pair},
+			MinVersion:   tls.VersionTLS12,
 		}
 	}
 }

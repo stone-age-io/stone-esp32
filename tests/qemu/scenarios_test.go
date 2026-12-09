@@ -57,6 +57,42 @@ func TestIdentityFromNVS(t *testing.T) {
 	}
 }
 
+// Phase 1 over wss://: the transport a device uses when TLS terminates at a
+// proxy, or when only port 443 leaves the network. The certificate is the
+// run's CA again, so this checks the same chain as the tls:// scenario does,
+// through the WebSocket handshake rather than the NATS STARTTLS upgrade.
+func TestWebSocketTLS(t *testing.T) {
+	startDNS(t, serverName)
+	p := newPKI(t)
+	a := startOperatorServer(t, p, withWebSocket(p, freePort(t)))
+	_, peerJWT, peerSeed, _ := a.user()
+	peer := a.s.peer(t, nats.UserJWTAndSeed(peerJWT, string(peerSeed)))
+	creds := a.thing("S01", "sensor.S01")
+
+	d := bootDevice(t)
+	d.checkSockets()
+	d.must("dns " + hostFromDevice)
+	provision(d, map[string]string{
+		"creds":   string(creds),
+		"code":    "S01",
+		"prefix":  "sensor.S01",
+		"servers": "wss://" + serverName + ":" + strconv.Itoa(a.s.wsPort),
+		"ca":      string(p.ca.certPEM),
+	})
+	d.must("start")
+
+	sub, err := peer.SubscribeSync("sensor.S01.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = peer.Flush()
+	d.must("publish events.door " + b64(`{"open":true}`))
+	m, err := sub.NextMsg(10 * time.Second)
+	if err != nil || m.Subject != "sensor.S01.events.door" || string(m.Data) != `{"open":true}` {
+		t.Fatalf("got %v, %v", m, err)
+	}
+}
+
 // Phase 1: an identity that cannot work is refused at start, saying why,
 // before anything dials a server.
 func TestBadIdentityRefused(t *testing.T) {
@@ -73,9 +109,9 @@ func TestBadIdentityRefused(t *testing.T) {
 	provision(d, map[string]string{"creds": "x"})
 	want("stone/code is missing")
 	provision(d, map[string]string{"code": "S01", "prefix": "sensor.S01", "servers": "http://10.0.2.2:4222"})
-	want("must start nats:// or tls://")
+	want("must start nats://, tls://, ws:// or wss://")
 	provision(d, map[string]string{"servers": "nats://10.0.2.2:4222,tls://10.0.2.2:4223"})
-	want("mix nats:// and tls://")
+	want("mix schemes")
 	provision(d, map[string]string{"servers": "nats://10.0.2.2:4222"})
 	want(".creds file does not hold")
 }
