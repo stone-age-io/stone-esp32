@@ -1,5 +1,5 @@
 description: "An ESP32 as a Thing on the Stone Age platform: identity, digital twin, commands and health, over nats-esp32"
-version: "0.1.0"
+version: "0.2.0"
 license: "MIT"
 url: https://github.com/stone-age-io/stone-esp32
 dependencies:

@@ -36,7 +36,7 @@
 #include "nvs.h"
 
 /** This layer's version, which is also its micro service's version. */
-#define STONE_ESP32_VERSION "0.1.0"
+#define STONE_ESP32_VERSION "0.2.0"
 
 /** The micro service every Thing runs; the agent's is "stone-agent". */
 #define STONE_ESP32_SERVICE "stone-esp32"
