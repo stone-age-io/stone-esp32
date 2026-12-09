@@ -230,8 +230,9 @@ python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.
 esptool.py write_flash 0x9000 stone-nvs.bin   # the default nvs partition
 ```
 
-This replaces the whole `nvs` partition. These two commands have not yet been
-run against a board; the QEMU tests write the same keys through the NVS API.
+This replaces the whole `nvs` partition, so it rewrites the identity whole: to
+move a board between servers, generate a new image rather than editing keys.
+Both commands have been run against an ESP32-S3.
 
 ## Tests
 
@@ -283,6 +284,33 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
 2. **0.2.0**, after the ESPHome board checklist passes. Set `version:` and
    `STONE_ESP32_VERSION` to `0.2.0`, then commit, wait for CI to pass, and tag
    `v0.2.0`. That is the tag the ESPHome section's `source:` names.
+
+### Results
+
+Both checklists, run on 2026-12-08 at `b503f26`.
+
+The library's, on an ESP32-S3 (XIAO, 8 MB flash) over `wss://` against a
+public certificate, with no `ca` key: all five steps. Desired `interval` 10
+accepted and echoed, heartbeats 10.0 s apart once settled, `1` refused with
+the twin holding 10. A change takes effect only after the current sleep ends,
+so up to the old interval passes first. The watchdog restarted the board
+600 s after the connection went, and it was serving again 8 s later.
+
+ESPHome's, on an ESP32-C6 (DevKitC-1, 4 MB flash) with ESPHome 2026.11.2:
+all six steps, as code `S02` rather than `S01`, with the S3 live on the same
+bus throughout. Step 6 by blocking the board at the access point rather than
+stopping the server, which is production: one reconnection, network, with the
+uptime unbroken.
+
+Heap held for 55 minutes rather than the hour: 206084 bytes free at the start
+and 206060 at t=55, with the low-water mark fixed at 197956 after one early
+step. The last sample was lost to a reflash.
+
+Transports: `tls://` on the S3 against a private CA by IP, upgrading through
+mbedTLS to TLS 1.3; `wss://` on both boards against the certificate bundle;
+`nats://` in QEMU only, and `ws://` by hand only. The WebSocket transport
+costs about 29 KB of heap over `tls://` on the same board — 206164 bytes free
+against 235400.
 
 ## License
 
