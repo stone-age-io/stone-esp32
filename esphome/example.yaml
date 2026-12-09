@@ -7,7 +7,7 @@
 #     -----BEGIN NATS USER JWT-----
 #     ...
 #
-# The credential is compiled into the firmware: see the README.
+# The credential is compiled into the firmware: see docs/esphome.md.
 
 substitutions:
   board: esp32dev  # CI builds it for each chip with -s board <board>

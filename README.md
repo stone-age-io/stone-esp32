@@ -99,7 +99,8 @@ command.
 
 `esphome/components/stone_esp32` makes an ESPHome device a Thing, for a device
 whose sensors are better described in YAML than written in C++. The YAML gives
-the identity, and actions, lambdas and triggers make this library's calls. See
+the identity, and actions, lambdas and triggers make this library's calls. The
+credential is compiled into the firmware, not read from NVS. See
 [ESPHome](docs/esphome.md).
 
 ## The NATS role
