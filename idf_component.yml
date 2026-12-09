@@ -8,5 +8,5 @@ dependencies:
   # have run its release checklist. Public: stone_esp32.h includes it.
   nats-esp32:
     git: https://github.com/stone-age-io/nats-esp32.git
-    version: "6080648bcafd374221c342e90c0ea10e7179f461"
+    version: "dc129abd860ddc420f9d3dc9c84d113095ee1532"
     public: true
