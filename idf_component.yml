@@ -1,12 +1,11 @@
 description: "An ESP32 as a Thing on the Stone Age platform: identity, digital twin, commands and health, over nats-esp32"
-version: "0.0.0"
+version: "0.1.0"
 license: "MIT"
 url: https://github.com/stone-age-io/stone-esp32
 dependencies:
   idf: ">=5.5"
-  # Pinned to a commit until nats-esp32 tags 2.0.0: both tag once the boards
-  # have run its release checklist. Public: stone_esp32.h includes it.
+  # Public: stone_esp32.h includes it.
   nats-esp32:
     git: https://github.com/stone-age-io/nats-esp32.git
-    version: "dc129abd860ddc420f9d3dc9c84d113095ee1532"
+    version: "v2.0.0"
     public: true

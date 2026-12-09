@@ -13,7 +13,7 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 
 ## Status
 
-**All five phases are done and tested in QEMU. It has not yet run on a board.** The plan is
+**All five phases are done, tested in QEMU, and run on a board.** The plan is
 `plans/esp32-platform-layer.md` in the platform repo.
 
 | Phase | What | State |
@@ -24,8 +24,7 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
 | 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
-It depends on a pinned nats-esp32 commit until that tags 2.0.0. This one tags
-0.1.0 after that, once a board has run the release checklist below.
+It pins nats-esp32 v2.0.0. What each board covered is in Results, below.
 
 The ESPHome component (below) is phase 6, in four steps. The plan is
 `plans/esp32-esphome.md` in the platform repo. It has not yet run on a board,
