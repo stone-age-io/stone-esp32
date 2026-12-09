@@ -9,3 +9,7 @@ CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
 
 # The app is over 1 MB: the default partition table's app slot is 1 MB.
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# The bench board is a XIAO ESP32-S3, which has 8 MB. The size is written into
+# the image header, so a board with less flash needs its own value here.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
