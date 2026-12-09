@@ -14,6 +14,8 @@
 //   report <prop> <b64 json>   -> @ok, or @err for a prop that is not a KV key
 //   desired <prop> <1|0>       before start: accept (1) or refuse (0) its values
 //   command <name>             before start: a command that answers with its request
+//   watchdog <seconds>         before start: restart after this long disconnected
+//                              (0, the puppet's default, turns it off)
 //   flush                      (PING/PONG with the server)
 //   disconnect                 (stays closed)
 //   stat                       -> @ok heap_free=<n> sockets=<n>
@@ -53,6 +55,10 @@ static const size_t LINE_MAX_LEN = 12288;
 
 static QueueHandle_t lines;  // char* lines from the serial reader task
 static StoneThing* thing = NULL;
+
+// Off unless a scenario asks for it: the library's own default is ten
+// minutes, longer than any test runs.
+static uint32_t watchdog_s = 0;
 
 struct DesiredReg { std::string prop; bool accept; };
 static std::vector<DesiredReg> desired_regs;  // applied by the next start
@@ -153,6 +159,7 @@ static void cmd_start() {
     }
     delete thing;
     thing = new StoneThing(config);
+    thing->restart_after_disconnected_s = watchdog_s;
     thing->on_connect = []() { out("@event connected"); };
     thing->on_disconnect = [](nats_disconnect_reason_t reason, const char*) {
         out("@event disconnected %s", NATS::disconnect_reason_string(reason));
@@ -234,6 +241,10 @@ static void handle(char* line) {
     else if (strcmp(line, "report") == 0) cmd_report(args);
     else if (strcmp(line, "desired") == 0) cmd_desired(args);
     else if (strcmp(line, "command") == 0) cmd_command(args);
+    else if (strcmp(line, "watchdog") == 0) {
+        if (args == NULL) out("@err usage");
+        else { watchdog_s = (uint32_t)strtoul(args, NULL, 10); out("@ok"); }
+    }
     else if (strcmp(line, "flush") == 0) {
         if (thing && thing->nats() && thing->nats()->flush(5000)) out("@ok");
         else out("@err flush");

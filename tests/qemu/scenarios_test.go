@@ -118,6 +118,25 @@ func TestBadIdentityRefused(t *testing.T) {
 
 // thingAt provisions and starts a Thing on a plain server: code S01, prefix
 // sensor.S01, its own .creds with the README's role.
+// The watchdog restarts a device that has been disconnected too long. The
+// scenario stops the server, which is not the outage the watchdog is for --
+// the client recovers from that one by itself -- but the watchdog counts the
+// time disconnected and not the reason, and a staged access point that keeps
+// a station associated while dropping its traffic is not something QEMU can
+// be made to do.
+func TestWatchdogRestart(t *testing.T) {
+	a := startOperatorServer(t, nil)
+
+	d := bootDevice(t)
+	d.must("watchdog 6")
+	thingAt(t, a, d)
+	d.event("connected", 15*time.Second)
+
+	a.s.stop()
+	d.event("disconnected", 15*time.Second)
+	d.waitLog("disconnected for", 30*time.Second)
+}
+
 func thingAt(t *testing.T, a *account, d *device) {
 	t.Helper()
 	creds := a.thing("S01", "sensor.S01")

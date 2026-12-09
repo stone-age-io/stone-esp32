@@ -17,6 +17,7 @@ CONF_PREFIX = "prefix"
 CONF_SERVERS = "servers"
 CONF_CREDS = "creds"
 CONF_CA = "ca"
+CONF_RESTART_AFTER_DISCONNECTED = "restart_after_disconnected"
 CONF_PROP = "prop"
 CONF_JSON = "json"
 CONF_SUFFIX = "suffix"
@@ -40,6 +41,12 @@ CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_SERVERS): cv.string_strict,
             cv.Required(CONF_CREDS): cv.sensitive(cv.string_strict),
             cv.Optional(CONF_CA): cv.string_strict,
+            # An access point can hold a station associated while dropping its
+            # traffic: no retry recovers that, so the device restarts itself.
+            # 0s turns it off.
+            cv.Optional(
+                CONF_RESTART_AFTER_DISCONNECTED, default="10min"
+            ): cv.positive_time_period_seconds,
             # on_desired(): the lambda gets json, nullptr when the key is
             # deleted, and returns true to accept it (echoed to the twin).
             cv.Optional(CONF_DESIRED, default=[]): cv.ensure_list(
@@ -76,6 +83,11 @@ async def to_code(config):
     cg.add(var.set_creds(config[CONF_CREDS]))
     if CONF_CA in config:
         cg.add(var.set_ca(config[CONF_CA]))
+    cg.add(
+        var.set_restart_after_disconnected(
+            config[CONF_RESTART_AFTER_DISCONNECTED].total_seconds
+        )
+    )
     for conf in config[CONF_DESIRED]:
         fn = await cg.process_lambda(
             conf[CONF_LAMBDA], [(cg.const_char_ptr, "json")], return_type=cg.bool_

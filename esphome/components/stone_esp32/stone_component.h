@@ -21,6 +21,7 @@ class StoneComponent : public Component {
   void set_servers(const std::string &v) { this->config_.servers = v; }
   void set_creds(const std::string &v) { this->config_.creds = v; }
   void set_ca(const std::string &v) { this->config_.ca = v; }
+  void set_restart_after_disconnected(uint32_t v) { this->restart_after_disconnected_s_ = v; }
   void add_desired(const std::string &prop, std::function<bool(const char *)> fn) {
     this->desired_.push_back({prop, std::move(fn)});
   }
@@ -53,6 +54,7 @@ class StoneComponent : public Component {
  protected:
   StoneConfig config_;
   StoneThing *thing_{nullptr};
+  uint32_t restart_after_disconnected_s_{600};
   std::vector<std::pair<std::string, std::function<bool(const char *)>>> desired_;
   std::vector<std::pair<std::string, Trigger<std::string> *>> commands_;
 

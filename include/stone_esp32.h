@@ -25,6 +25,7 @@
 
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
+#include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -161,6 +162,33 @@ class StoneThing {
     bool disconnected_once = false;
     nats_disconnect_reason_t last_reason = NATS_DISCONNECT_NETWORK;
     std::string last_text;
+
+    // The watchdog. last_up_us is when the connection was last seen standing:
+    // the timer refreshes it while connected, so the gap is the time down.
+    volatile int64_t last_up_us = 0;
+    esp_timer_handle_t watchdog = NULL;
+
+    static void watchdog_tick(void* arg) { static_cast<StoneThing*>(arg)->check_connection(); }
+
+    // An access point can keep a station associated and stop carrying its
+    // traffic. No disconnect event arrives, so nothing re-runs DHCP, and the
+    // client goes on retrying a name it can no longer resolve for as long as
+    // it is left alone. Nothing short of a restart is known to clear that.
+    void check_connection() {
+        if (client != NULL && client->connected) {
+            last_up_us = esp_timer_get_time();
+            return;
+        }
+        if (restart_after_disconnected_s == 0) return;
+        int64_t down_s = (esp_timer_get_time() - last_up_us) / 1000000;
+        if (down_s < (int64_t)restart_after_disconnected_s) return;
+        ESP_LOGE("stone", "disconnected for %ds: restarting", (int)down_s);
+        // The reason has to reach the console, or a device in the field comes
+        // back with nothing to say why. USB Serial/JTAG buffers, and
+        // esp_restart() does not drain it.
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+    }
 
     void start_service() {
         service = new NATSService(client, STONE_ESP32_SERVICE, STONE_ESP32_VERSION, "Stone Age ESP32 commands");
@@ -330,6 +358,10 @@ class StoneThing {
 public:
     explicit StoneThing(const StoneConfig& c) : config(c) {}
     ~StoneThing() {
+        if (watchdog != NULL) {
+            esp_timer_stop(watchdog);
+            esp_timer_delete(watchdog);
+        }
         delete service;
         delete client;
         stone_detail::scrub(config.creds);
@@ -348,6 +380,19 @@ public:
      * Set it before start(). The layer owns the client's own on_disconnect.
      */
     std::function<void(nats_disconnect_reason_t, const char*)> on_disconnect;
+
+    /**
+     * Restarts the device once it has been disconnected this many seconds;
+     * 0 turns it off. Set it before start(). The default is ten minutes.
+     *
+     * This is for the outage the client cannot retry its way out of: an
+     * access point that keeps the station associated while dropping its
+     * traffic leaves the network stack holding addresses that no longer
+     * work, and no amount of retrying resolves a name again. A restart
+     * clears it in seconds, so a device in a ceiling does not wait for a
+     * visit. It fires on a device that has never connected too.
+     */
+    uint32_t restart_after_disconnected_s = 600;
     StoneThing(const StoneThing&) = delete;
     StoneThing& operator=(const StoneThing&) = delete;
 
@@ -416,6 +461,27 @@ public:
             delete client;
             client = NULL;
             return false;
+        }
+        // Started before the first connect, not after it: a device that never
+        // reaches the server at boot needs the watchdog as much as one that
+        // loses it later.
+        last_up_us = esp_timer_get_time();
+        if (restart_after_disconnected_s > 0 && watchdog == NULL) {
+            esp_timer_create_args_t args = {};
+            args.callback = &watchdog_tick;
+            args.arg = this;
+            args.name = "stone_wd";
+            // Half a minute is fine against ten; a setting shorter than the
+            // tick would never come due, so a short one ticks faster. Only a
+            // test sets a short one.
+            uint64_t period_us = 30 * 1000000ULL;
+            if (restart_after_disconnected_s < 60) {
+                period_us = (uint64_t)restart_after_disconnected_s * 1000000ULL / 3;
+                if (period_us < 500000ULL) period_us = 500000ULL;
+            }
+            if (esp_timer_create(&args, &watchdog) == ESP_OK) {
+                esp_timer_start_periodic(watchdog, period_us);
+            }
         }
         if (!client->connect(wait_ms)) {
             error_ = client->last_error_string();

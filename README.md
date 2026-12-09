@@ -68,6 +68,17 @@ is then NULL and `thing.error()` says why), or when it is not connected
 within its wait. In the second case the client keeps trying. `thing.nats()`
 is the nats-esp32 client, for anything this layer does not do.
 
+A device that has been disconnected for ten minutes restarts itself. Set
+`thing.restart_after_disconnected_s` before `start()` to change that, or to 0
+to turn it off. This is not a substitute for the client's own retrying, which
+handles every outage it can: it is for the one it cannot. An access point
+that keeps a station associated while it stops carrying the station's traffic
+raises no disconnect event, so nothing re-runs DHCP, and the client then
+retries a name it can no longer resolve for as long as it is left alone — a
+device dead until someone power-cycles it. A restart clears that in seconds.
+The watchdog runs from `start()`, so it also catches a device that never
+reached the server at all.
+
 The twin uses the console's two buckets, `twin` (the device writes) and
 `twin_desired` (operators write), both keyed `thing.<code>.<prop>`. A report
 made while disconnected is kept, and only the latest per prop is sent on
@@ -108,6 +119,7 @@ stone_esp32:
   servers: tls://nats.example.com:4222
   creds: !secret stone_creds   # the .creds file the console downloads
   # ca: optional PEM; without it, ESP-IDF's certificate bundle
+  # restart_after_disconnected: 10min   # 0s turns it off
 
   desired:
     - prop: heartbeat
@@ -254,6 +266,14 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
 4. **Reboot.** `nats request sensor.S01.cmd.reboot ''` replies
    `{"rebooting":true}`. The device restarts, reconnects and reports
    `free_heap` again.
+5. **The watchdog.** Block the board at the access point — block it, rather
+   than turning the access point off: a station that is deauthenticated
+   reconnects on its own, and this step is about the outage where it is not.
+   The log shows the connect failing, first on the address it had and then on
+   the name. Within `restart_after_disconnected_s` the device restarts itself,
+   says why, and comes back. Unblock it and check the log says it was the
+   watchdog, not a crash: a device that reboots in a loop looks the same from
+   the console.
 
 ### Tagging
 

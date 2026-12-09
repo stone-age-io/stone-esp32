@@ -627,6 +627,28 @@ func (d *device) noEvent(prefix string, within time.Duration) {
 	}
 }
 
+// waitLog waits for a console line containing substr. For the watchdog that
+// line is the proof: QEMU runs with -no-reboot, so the restart ends the
+// emulator rather than booting it again, and nothing comes after it.
+func (d *device) waitLog(substr string, within time.Duration) {
+	d.t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		d.mu.Lock()
+		for _, line := range d.transcript {
+			if strings.Contains(line, substr) {
+				d.mu.Unlock()
+				return
+			}
+		}
+		d.mu.Unlock()
+		if time.Now().After(deadline) {
+			d.t.Fatalf("no console line containing %q within %s", substr, within)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // sockets returns the device's count of open lwIP sockets.
 func (d *device) sockets() int {
 	d.t.Helper()

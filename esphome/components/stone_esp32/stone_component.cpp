@@ -9,6 +9,7 @@ static const char *const TAG = "stone_esp32";
 
 void StoneComponent::setup() {
   this->thing_ = new StoneThing(this->config_);  // copies the config
+  this->thing_->restart_after_disconnected_s = this->restart_after_disconnected_s_;
   stone_detail::scrub(this->config_.creds);      // the Thing holds its own copy
 
   // Registered before start(), as the library requires.
