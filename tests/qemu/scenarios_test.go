@@ -7,6 +7,9 @@ package qemu_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +18,22 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 )
+
+// libVersion reads STONE_ESP32_VERSION from the header. The service reports
+// it, and a test that repeated the number here would break on every release
+// and teach nothing when it did.
+func libVersion(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "include", "stone_esp32.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`#define\s+STONE_ESP32_VERSION\s+"([^"]+)"`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("no STONE_ESP32_VERSION in include/stone_esp32.h")
+	}
+	return string(m[1])
+}
 
 // provision writes NVS namespace stone, as the README's CSV does.
 func provision(d *device, kv map[string]string) {
@@ -362,7 +381,7 @@ func TestCommandsAndHealth(t *testing.T) {
 	if err := json.Unmarshal(m.Data, &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.Name != "stone-esp32" || info.Version != "0.1.0" || info.Metadata["code"] != "S01" {
+	if info.Name != "stone-esp32" || info.Version != libVersion(t) || info.Metadata["code"] != "S01" {
 		t.Fatalf("info: %+v", info)
 	}
 	var subjects []string
