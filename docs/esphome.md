@@ -163,7 +163,9 @@ own endpoint, and the component refuses that name.
 
 ## 7. Events and the Connected Condition
 
-`stone_esp32.publish` sends an event on `<prefix>.<suffix>`.
+`stone_esp32.publish` sends an event on `<prefix>.<suffix>`. Start the suffix
+with the platform's channel: `evt.` for an event, such as `evt.door`, or
+`heartbeat` alone for liveness, as the example below does.
 
 ```yaml
 interval:
@@ -176,7 +178,7 @@ interval:
               - lambda: 'return id(heartbeat_on);'
           then:
             - stone_esp32.publish:
-                suffix: events.heartbeat
+                suffix: heartbeat
                 data: '{}'
 ```
 

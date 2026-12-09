@@ -490,7 +490,7 @@ public:
         return true;
     }
 
-    /** Publishes on <prefix>.<suffix>, e.g. "events.door" -> sensor.S01.events.door. */
+    /** Publishes on <prefix>.<suffix>, e.g. "evt.door" -> sensor.S01.evt.door. */
     bool publish(const char* suffix, const char* data) {
         if (client == NULL || suffix == NULL || suffix[0] == '\0') return false;
         std::string subject = config.prefix + "." + suffix;

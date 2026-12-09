@@ -58,7 +58,7 @@ thing.add_command("blink", [](NATSServiceRequest& r) {  // <prefix>.cmd.blink
 });
 thing.start();  // connects; the client then runs, and reconnects, on its own task
 
-thing.publish("events.door", "{\"open\":true}");  // -> <prefix>.events.door
+thing.publish("evt.door", "{\"open\":true}");     // -> <prefix>.evt.door
 thing.report("temp", "21.5");                      // -> twin, thing.<code>.temp
 ```
 

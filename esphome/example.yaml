@@ -77,7 +77,7 @@ sensor:
           json: !lambda 'return to_string((int) x);'
 
 interval:
-  # An event, sensor.S01.events.heartbeat, while heartbeat is true and the
+  # A heartbeat, sensor.S01.heartbeat, while heartbeat is true and the
   # Thing is connected.
   - interval: 60s
     then:
@@ -88,5 +88,5 @@ interval:
               - lambda: 'return id(heartbeat_on);'
           then:
             - stone_esp32.publish:
-                suffix: events.heartbeat
+                suffix: heartbeat
                 data: '{}'
