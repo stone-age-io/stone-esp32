@@ -16,6 +16,7 @@
 //   hasseed                    -> @ok yes|no: NVS key stone/seed is set
 //   start                      stone_config_from_nvs(), then StoneThing::start()
 //                              -> @ok  or  @err <why>
+//   creds <b64 .creds>         StoneThing::set_creds() -> @ok, or @err
 //   publish <suffix> <b64 data>
 //   report <prop> <b64 json>   -> @ok, or @err for a prop that is not a KV key
 //   desired <prop> <1|0>       before start: accept (1) or refuse (0) its values
@@ -31,6 +32,7 @@
 //   @ok [...]  /  @err <reason>
 //   @event connected           (thing.on_connect)
 //   @event disconnected <reason>
+//   @event authrefused         (thing.on_auth_refused: the server refused the credential)
 //   @event desired <prop> <b64 value, or - when deleted>
 
 #include <fcntl.h>
@@ -226,6 +228,7 @@ static void cmd_start() {
     thing->on_disconnect = [](nats_disconnect_reason_t reason, const char*) {
         out("@event disconnected %s", NATS::disconnect_reason_string(reason));
     };
+    thing->on_auth_refused = [](const char*) { out("@event authrefused"); };
     for (auto& name : command_regs) {
         thing->add_command(name.c_str(), [](NATSServiceRequest& r) { r.respond(std::string(r.data(), r.size()).c_str()); });
     }
@@ -249,6 +252,18 @@ static void cmd_start() {
     bool ok = thing->start();
     if (ok) out("@ok");
     else out("@err %s", thing->error());
+}
+
+static void cmd_creds(char* args) {
+    char* creds64 = strtok(args, " ");
+    if (thing == NULL || creds64 == NULL) { out("@err usage"); return; }
+    char* creds = unb64(creds64);
+    if (creds == NULL) { out("@err base64"); return; }
+    bool ok = thing->set_creds(creds);
+    NATSUtil::secure_zero(creds, strlen(creds));
+    free(creds);
+    if (ok) out("@ok");
+    else out("@err creds");
 }
 
 static void cmd_publish(char* args) {
@@ -302,6 +317,7 @@ static void handle(char* line) {
     else if (strcmp(line, "hasseed") == 0) out("@ok %s", nvs_get("seed").empty() ? "no" : "yes");
     else if (strcmp(line, "start") == 0) cmd_start();
     else if (strcmp(line, "publish") == 0) cmd_publish(args);
+    else if (strcmp(line, "creds") == 0) cmd_creds(args);
     else if (strcmp(line, "report") == 0) cmd_report(args);
     else if (strcmp(line, "desired") == 0) cmd_desired(args);
     else if (strcmp(line, "command") == 0) cmd_command(args);

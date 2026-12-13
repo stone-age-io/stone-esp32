@@ -143,12 +143,27 @@ class StoneComponent : public Component {
   // credential, stores the code and the credential in NVS, and hands back
   // to loop(), which starts the Thing. Retries while the platform cannot be
   // reached; stops on a refusal, which the page shows.
+  //
+  // refresh: the NATS server refused the stored credential (a role change,
+  // Regenerate, a revoke, an expiry). The task signs in again and gives the
+  // running client the new credential. A refusal from the platform erases
+  // the dead credential and stops the client and the watchdog: the next
+  // start signs in from scratch, once.
   struct Bootstrap {
     StoneComponent *parent;
     StonePlatform platform;
     std::string code;
+    bool refresh;
   };
   static void bootstrap_task_(void *arg);
+  bool start_sign_in_(Bootstrap *b);  // false if the task could not start; b is freed either way then
+  // On the client's task, for each refused attempt: starts one refresh at a
+  // time, the first at once, then after 1 min, doubling to 1 h, until a
+  // connection resets the wait.
+  void auth_refused_(const char *text);
+  std::atomic<bool> signing_in_{false};
+  int64_t next_refresh_us_{0};  // the client's task only
+  uint32_t refresh_wait_s_{0};  // the client's task only
   // HTTPS with the certificate bundle on the task's own stack. On an
   // ESP32-C6 a sign-in that enrolled used about 3.9 KB of it; the task logs
   // what it had to spare.

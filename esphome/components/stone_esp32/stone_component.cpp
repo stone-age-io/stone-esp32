@@ -44,28 +44,68 @@ void StoneComponent::setup() {
     return;
   }
   if (platform && this->config_.creds.empty()) {
-    auto *b = new Bootstrap{this, {}, this->config_.code};  // NOLINT(cppcoreguidelines-owning-memory)
+    auto *b = new Bootstrap{this, {}, this->config_.code, false};  // NOLINT(cppcoreguidelines-owning-memory)
     b->platform.url = this->platform_;
     b->platform.identity = this->identity_;
     b->platform.password.swap(this->password_);
     this->state_ = State::SIGNING_IN;
     this->status_set_warning("signing in to the platform");
-    // Not the loop's task: a TLS handshake there would stall every component.
-    if (xTaskCreate(bootstrap_task_, "stone_platform", BOOTSTRAP_STACK, b, 5, nullptr) != pdPASS) {
-      stone_detail::scrub(b->platform.password);
-      delete b;  // NOLINT(cppcoreguidelines-owning-memory)
-      this->error_ = "the sign-in task could not be started";
-      this->state_ = State::FAILED;
+    if (!this->start_sign_in_(b))
       this->status_set_error(LOG_STR("the sign-in task could not be started"));
-    }
     return;
   }
-  stone_detail::scrub(this->password_);  // signing in again is phase 3's
+  // Signing in again reads the password from NVS when it is needed.
+  stone_detail::scrub(this->password_);
 #endif
   this->start_thing_();
 }
 
 #ifdef USE_STONE_ESP32_WEB_CONFIG
+bool StoneComponent::start_sign_in_(Bootstrap *b) {
+  this->signing_in_ = true;
+  // Not the loop's task: a TLS handshake there would stall every component.
+  if (xTaskCreate(bootstrap_task_, "stone_platform", BOOTSTRAP_STACK, b, 5, nullptr) == pdPASS)
+    return true;
+  stone_detail::scrub(b->platform.password);
+  delete b;  // NOLINT(cppcoreguidelines-owning-memory)
+  this->signing_in_ = false;
+  this->error_ = "the sign-in task could not be started";
+  this->state_ = State::FAILED;
+  return false;
+}
+
+void StoneComponent::auth_refused_(const char *text) {
+  if (!this->platform_mode_() || this->signing_in_)
+    return;  // nothing to sign in with, or a sign-in is under way
+  int64_t now = esp_timer_get_time();
+  if (now < this->next_refresh_us_)
+    return;
+  this->refresh_wait_s_ = this->refresh_wait_s_ == 0 ? 60 : std::min<uint32_t>(this->refresh_wait_s_ * 2, 3600);
+  this->next_refresh_us_ = now + (int64_t) this->refresh_wait_s_ * 1000000;
+
+  auto *b = new Bootstrap{this, {}, {}, true};  // NOLINT(cppcoreguidelines-owning-memory)
+  {
+    std::lock_guard<std::mutex> guard(this->config_lock_);
+    b->code = this->config_.code;
+  }
+  b->platform.url = this->platform_;
+  b->platform.identity = this->identity_;
+  nvs_handle_t h;
+  if (nvs_open("stone", NVS_READONLY, &h) == ESP_OK) {
+    stone_detail::get_str(h, FIELD_KEYS[PASSWORD], b->platform.password);
+    nvs_close(h);
+  }
+  if (b->platform.password.empty()) {
+    ESP_LOGE(TAG, "The server refused the credential (%s), and no password is stored to sign in again", text);
+    delete b;  // NOLINT(cppcoreguidelines-owning-memory)
+    return;
+  }
+  ESP_LOGW(TAG, "The server refused the credential (%s): signing in again", text);
+  this->error_ = "the NATS server refused the credential";
+  this->state_ = State::SIGNING_IN;
+  this->start_sign_in_(b);
+}
+
 void StoneComponent::bootstrap_task_(void *arg) {
   auto *b = static_cast<Bootstrap *>(arg);
   StoneComponent *p = b->parent;
@@ -86,7 +126,17 @@ void StoneComponent::bootstrap_task_(void *arg) {
              stone_detail::put_str(h, "creds", out.creds) == ESP_OK && nvs_commit(h) == ESP_OK;
         nvs_close(h);
       }
-      if (ok) {
+      if (ok && b->refresh) {
+        // The client's next attempt uses it.
+        ok = p->thing_->set_creds(out.creds);
+        stone_detail::scrub(out.creds);
+        if (ok) {
+          ESP_LOGI(TAG, "Signed in again: Thing %s has a new credential", out.code.c_str());
+          p->error_ = "";
+          p->state_ = State::RUNNING;
+          break;
+        }
+      } else if (ok) {
         {
           std::lock_guard<std::mutex> guard(p->config_lock_);
           p->config_.code = out.code;
@@ -105,6 +155,22 @@ void StoneComponent::bootstrap_task_(void *arg) {
     p->error_ = error;
     if (!transient) {
       ESP_LOGE(TAG, "Not signed in: %s. Fix it at /stone", error);
+      if (b->refresh) {
+        // The server refuses the stored credential and the platform will not
+        // give another. Retrying either only hammers both: erase the dead
+        // credential, so the next start signs in from scratch, and stop the
+        // client and its watchdog until somebody fixes it at /stone.
+        nvs_handle_t h;
+        if (nvs_open("stone", NVS_READWRITE, &h) == ESP_OK) {
+          stone_detail::put_str(h, FIELD_KEYS[CREDS], "");
+          nvs_commit(h);
+          nvs_close(h);
+        }
+        p->source_[CREDS] = Source::NONE;
+        p->thing_->restart_after_disconnected_s = 0;
+        if (p->thing_->nats() != nullptr)
+          p->thing_->nats()->disconnect();
+      }
       p->state_ = State::FAILED;
       p->enable_loop_soon_any_context();  // loop() sets the status
       break;
@@ -118,6 +184,7 @@ void StoneComponent::bootstrap_task_(void *arg) {
   ESP_LOGD(TAG, "Sign-in task: %u bytes of stack to spare", (unsigned) uxTaskGetStackHighWaterMark(nullptr));
   stone_detail::scrub(b->platform.password);
   delete b;  // NOLINT(cppcoreguidelines-owning-memory)
+  p->signing_in_ = false;
   vTaskDelete(nullptr);
 }
 #endif
@@ -126,6 +193,12 @@ void StoneComponent::start_thing_() {
   this->thing_ = new StoneThing(this->config_);  // copies the config
   this->thing_->restart_after_disconnected_s = this->restart_after_disconnected_s_;
   stone_detail::scrub(this->config_.creds);      // the Thing holds its own copy
+#ifdef USE_STONE_ESP32_WEB_CONFIG
+  if (this->platform_mode_()) {
+    this->thing_->on_auth_refused = [this](const char *text) { this->auth_refused_(text); };
+    this->thing_->on_connect = [this]() { this->refresh_wait_s_ = 0; this->next_refresh_us_ = 0; };
+  }
+#endif
 
   // Registered before start(), as the library requires.
   for (size_t i = 0; i < this->desired_.size(); i++) {
@@ -184,7 +257,7 @@ void StoneComponent::loop() {
   if (this->bootstrapped_.exchange(false)) {
     this->status_clear_warning();
     this->start_thing_();
-  } else if (this->state_ == State::FAILED && this->thing_ == nullptr && !this->status_has_error()) {
+  } else if (this->state_ == State::FAILED && !this->status_has_error()) {
     this->status_clear_warning();
     this->status_set_error(LOG_STR("the platform refused to sign in: see /stone"));
   }

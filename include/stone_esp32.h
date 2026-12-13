@@ -448,6 +448,28 @@ public:
     std::function<void(nats_disconnect_reason_t, const char*)> on_disconnect;
 
     /**
+     * Called on the client's task when the server refuses the credential:
+     * expired, revoked, or not valid ("Authorization Violation", "User
+     * Authentication Expired", ...), with the server's text. A device that
+     * gets its credential from the platform signs in again and hands the new
+     * one to set_creds(). Every refused attempt calls it, every few seconds
+     * while the client retries, so limit what it starts. Set it before
+     * start(). The layer owns the client's own on_error.
+     */
+    std::function<void(const char*)> on_auth_refused;
+
+    /**
+     * Replaces the credential, from any task, while connected or not: the
+     * next connection attempt uses it, and the client keeps retrying as it
+     * does after any disconnect. False before start(), or if the .creds file
+     * does not hold a JWT and a seed; the old credential then stays.
+     */
+    bool set_creds(const std::string& creds) {
+        if (client == NULL) return false;
+        return client->set_creds(creds.c_str());
+    }
+
+    /**
      * Restarts the device once it has been disconnected this many seconds;
      * 0 turns it off. Set it before start(). The default is ten minutes.
      *
@@ -511,6 +533,9 @@ public:
             last_reason = reason;
             last_text = text != NULL ? text : "";
             if (on_disconnect) on_disconnect(reason, text);
+        };
+        client->on_error = [this](nats_error_code_t code, const char* text) {
+            if (code == NATS_ERR_AUTH_FAILED && on_auth_refused) on_auth_refused(text != NULL ? text : "");
         };
         bool creds_ok = client->set_creds(config.creds.c_str());
         stone_detail::scrub(config.creds);  // the client holds its own copy

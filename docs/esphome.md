@@ -248,12 +248,20 @@ web_server:
     type: digest
     username: admin
     password: !secret web_password
+  js_include: stone-link.js   # optional: a link to /stone on ESPHome's page
 
 stone_esp32:
   id: stone
   web_config: true
   servers: tls://nats.example.com:4222   # optional: a default
 ```
+
+ESPHome's own page at `/` stays as it is: its entities, its logs and its OTA
+upload. `esphome/stone-link.js` adds a **Stone Age settings** button to it, in
+the bottom-right corner, that opens `/stone`. Copy the file next to your YAML
+and add `js_include: stone-link.js` to `web_server:`. The component cannot add
+the button on its own: ESPHome builds its page at compile time from
+`web_server:`'s settings only.
 
 Open `http://<device>/stone` and choose where the credential comes from:
 
@@ -303,6 +311,35 @@ tries again after 5 seconds, then 10, and so on up to 5 minutes. The page
 shows the error and the wait. A refusal, such as a wrong password or a code
 that does not match, stops the sign-in: the page shows why, and you fix the
 field and save again.
+
+#### When the Server Refuses the Credential
+
+A credential that worked can stop working: an owner revokes the key, the
+account's signing key is rotated, or the JWT expires. The NATS server then
+refuses it ("User Authentication Revoked", "Authorization Violation"). In
+Platform mode the device signs in again at once, on its sign-in task, with the
+password from NVS, and hands the new credential to the client, which
+reconnects without a restart. After a revoke the platform has no key for the
+Thing, so the device makes and enrolls a new one, as the agent does. To lock
+out a device that was lost or stolen, reset the Thing's password on the
+platform and then revoke its key.
+
+The first refusal signs in at once. If the new credential is refused too, the
+next sign-in waits 1 minute, then 2, doubling to 1 hour, until a connection
+succeeds. If the platform refuses the sign-in itself, such as for a password
+that was reset, the device erases the refused credential, stops connecting,
+and turns off the restart watchdog. The page shows why. Give it the new
+password, and it signs in from scratch.
+
+A change that the server does not refuse does not reach the device: a role
+edit or **Regenerate** on the platform re-signs the JWT, and the device keeps
+the old one, which still works, until it next signs in. Saving the password
+again on the page makes it sign in now.
+
+In .creds mode a refused credential stays refused: the device has nothing to
+sign in with. Give it a new `.creds` file on the page.
+
+#### The Platform's Certificate
 
 The platform's certificate is checked against ESP-IDF's certificate bundle.
 The page's CA field is for the NATS servers only, so a platform with a private
@@ -413,7 +450,9 @@ the CA is a PEM certificate or the certificate bundle. With `web_config`, it
 also prints where each value came from, the platform and email in Platform
 mode, and, until the Thing starts, why it has not started. The sign-in logs
 `Signing in to <url> as <email>`, then `Signed in` or the reason it was not,
-and the stack the sign-in task had to spare. It prints each desired property and each command subject. It
+and the stack the sign-in task had to spare. A refused credential logs `The
+server refused the credential (<the server's text>): signing in again`, then
+`Signed in again` or the reason it was not. It prints each desired property and each command subject. It
 never prints the credential.
 
 Three mistakes fail the component at startup, each with a log line:
@@ -459,3 +498,12 @@ Then Platform mode, with a Thing on the platform whose NATS identity has
     shows the key; `health` answers on `<prefix>.cmd.health`.
 13. Saving the password again signs in without enrolling: the platform's key
     is unchanged. A restart connects with no sign-in in the log.
+14. Revoking the key on the platform: the log shows the server's refusal and
+    `Signed in again`, the platform shows a new key, and the device connects
+    within a minute, with no restart.
+15. Resetting the Thing's password on the platform, then revoking: the page
+    says the platform refused the email or password, and the log shows no
+    further connection attempts. Saving the new password signs in, enrolls,
+    and connects.
+16. `/` shows ESPHome's page with the **Stone Age settings** button, which
+    opens `/stone`.

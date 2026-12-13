@@ -210,6 +210,13 @@ three HTTPS requests, so run it from a task with 8 KB of stack or more. It
 checks the platform's certificate against `platform.ca`, or ESP-IDF's
 certificate bundle without one, and follows no redirects.
 
+A credential can stop working: an owner revokes the key, or the JWT expires.
+`thing.on_auth_refused` is called, on the client's task, each time the server
+refuses it. Sign in again from a task of your own and give the client the new
+credential with `thing.set_creds(creds)`; it reconnects without a restart.
+The callback comes with every refused retry, so start one sign-in at a time
+and wait between them. The ESPHome component does this, with backoff.
+
 Before Wi-Fi starts, ESP-IDF's random numbers come from no true source, so
 for a device off Wi-Fi (on Ethernet) the call turns on the bootloader's
 entropy source while it makes the seed.

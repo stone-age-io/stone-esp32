@@ -35,6 +35,8 @@ web_server:
     type: digest
     username: admin
     password: !secret web_password
+  # A "Stone Age settings" link on ESPHome's page, to /stone.
+  js_include: stone-link.js
 
 ota:
   - platform: esphome

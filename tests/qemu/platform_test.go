@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
@@ -384,4 +385,57 @@ func TestPlatformRefusals(t *testing.T) {
 	if r := d.do("start"); !strings.HasPrefix(r, "@err") {
 		t.Fatalf("start after refusals: %s", r)
 	}
+}
+
+// The server refuses a credential that was good: here its JWT expires, as a
+// revoked or re-signed one would be refused. The library says so with
+// on_auth_refused, on the connection that ends and on each refused retry,
+// and set_creds() hands the client a new one without a restart. This is
+// what the ESPHome component's sign-in again is built on.
+func TestCredsReplaced(t *testing.T) {
+	startDNS(t, serverName)
+	p := newPKI(t)
+	a := startOperatorServer(t, p)
+	_, peerJWT, peerSeed, _ := a.user()
+	peer := a.s.peer(t, nats.UserJWTAndSeed(peerJWT, string(peerSeed)))
+
+	// A credential that expires soon after the device connects.
+	u, _ := nkeys.CreateUser()
+	pub, _ := u.PublicKey()
+	seed, _ := u.Seed()
+	c := thingClaims(pub, "S01", "sensor.S01")
+	c.Expires = time.Now().Add(20 * time.Second).Unix()
+	shortJWT, err := c.Encode(a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := jwt.FormatUserConfig(shortJWT, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := bootDevice(t)
+	d.must("dns " + hostFromDevice)
+	provision(d, map[string]string{
+		"creds":   string(short),
+		"code":    "S01",
+		"prefix":  "sensor.S01",
+		"servers": "tls://" + serverName + ":" + strconv.Itoa(a.s.port),
+		"ca":      string(p.ca.certPEM),
+	})
+	d.must("start")
+	d.event("connected", 30*time.Second)
+	d.event("authrefused", 40*time.Second)
+
+	// A new credential, for another key, as the platform gives after a
+	// revoke. The client takes it at its next attempt.
+	d.must("creds " + b64(string(a.thing("S01", "sensor.S01"))))
+	d.event("connected", 60*time.Second)
+	publishes(t, d, peer, "sensor.S01")
+
+	// Not a .creds file: refused, and the working one stays.
+	if r := d.do("creds " + b64("not a creds file")); !strings.HasPrefix(r, "@err") {
+		t.Fatalf("creds with garbage: %s", r)
+	}
+	publishes(t, d, peer, "sensor.S01")
 }
