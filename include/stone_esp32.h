@@ -23,8 +23,10 @@
 #include <string>
 #include <vector>
 
+#include "bootloader_random.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -622,5 +624,324 @@ public:
     /** Why start() returned false. */
     const char* error() const { return error_; }
 };
+
+/**
+ * The platform a Thing signs in to for its NATS credential: the agent's
+ * nats.auth.type "platform" (agent/docs/credentials.md), on an ESP32.
+ */
+struct StonePlatform {
+    std::string url;       // https://platform.example.com
+    std::string identity;  // the Thing's login email
+    std::string password;  // the Thing's password, printed once when it was made
+    std::string ca;        // optional PEM CA for url; without it, ESP-IDF's certificate bundle
+};
+
+namespace stone_detail {
+
+// The most of a platform answer read: a Thing record with its NATS identity
+// holds a JWT and, when the platform holds the key, a .creds file.
+static const size_t PLATFORM_MAX_REPLY = 16384;
+
+// An answer can hold a token, a JWT or a .creds file, so it is scrubbed.
+struct PlatformReply {
+    int status = 0;
+    std::string body;
+    ~PlatformReply() { scrub(body); }
+};
+
+// A Thing's NATS identity, the fields of nats_users the bootstrap reads.
+struct PlatformUser {
+    bool found = false;
+    bool device_key = false;
+    std::string public_key, jwt, creds_file;
+    ~PlatformUser() { scrub(creds_file); }
+};
+
+inline std::string json_str(const cJSON* o, const char* key) {
+    const cJSON* v = cJSON_GetObjectItemCaseSensitive(o, key);
+    return cJSON_IsString(v) && v->valuestring != NULL ? v->valuestring : "";
+}
+
+// Zeroes every string in a cJSON tree, then frees it: the tree can hold the
+// password, the token or a credential.
+inline void json_scrub(cJSON* j) {
+    for (; j != NULL; j = j->next) {
+        if (j->valuestring != NULL) NATSUtil::secure_zero(j->valuestring, strlen(j->valuestring));
+        json_scrub(j->child);
+    }
+}
+inline void json_delete_scrubbed(cJSON* j) {
+    json_scrub(j);
+    cJSON_Delete(j);
+}
+
+// cJSON's text for j, freed and zeroed, into a std::string the caller scrubs.
+inline std::string json_print_scrubbed(cJSON* j) {
+    std::string out;
+    char* text = cJSON_PrintUnformatted(j);
+    if (text != NULL) {
+        out = text;
+        NATSUtil::secure_zero(text, strlen(text));
+        cJSON_free(text);
+    }
+    json_delete_scrubbed(j);
+    return out;
+}
+
+inline void read_user(const cJSON* o, PlatformUser* u) {
+    u->found = cJSON_IsObject(o);
+    u->device_key = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "device_key"));
+    u->public_key = json_str(o, "public_key");
+    u->jwt = json_str(o, "jwt");
+    scrub(u->creds_file);
+    u->creds_file = json_str(o, "creds_file");
+}
+
+// "the platform answered HTTP <status>", for a status with nothing more to say.
+inline const char* platform_status_error(int status) {
+    static char msg[48];
+    snprintf(msg, sizeof(msg), "the platform answered HTTP %d", status);
+    return msg;
+}
+
+// One HTTPS request to base + path. True when an answer came, whatever its
+// status; false when none did, and *error says why. No redirects: a platform
+// that moves sends the Thing's password nowhere it was not given.
+inline bool platform_request(const std::string& base, const std::string& ca, esp_http_client_method_t method,
+                             const std::string& path, const std::string& token, const std::string& body,
+                             PlatformReply* reply, const char** error) {
+    std::string url = base + path;
+    esp_http_client_config_t cfg = {};
+    cfg.url = url.c_str();
+    cfg.method = method;
+    cfg.timeout_ms = 15000;
+    cfg.buffer_size_tx = 1024;  // the request line and the token's header
+    cfg.disable_auto_redirect = true;
+    if (!ca.empty()) cfg.cert_pem = ca.c_str();
+    else cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (c == NULL) { *error = "the HTTP client could not be created"; return false; }
+    if (!body.empty()) esp_http_client_set_header(c, "Content-Type", "application/json");
+    if (!token.empty()) esp_http_client_set_header(c, "Authorization", token.c_str());  // PocketBase: no "Bearer"
+
+    bool ok = false;
+    if (esp_http_client_open(c, (int)body.size()) != ESP_OK) {
+        *error = "the platform could not be reached";
+    } else if (!body.empty() && esp_http_client_write(c, body.data(), (int)body.size()) != (int)body.size()) {
+        *error = "the request to the platform could not be sent";
+    } else if (esp_http_client_fetch_headers(c) < 0) {
+        *error = "the platform did not answer";
+    } else {
+        reply->status = esp_http_client_get_status_code(c);
+        char buf[512];
+        ok = true;
+        for (;;) {
+            int n = esp_http_client_read(c, buf, sizeof(buf));
+            if (n < 0) { *error = "the platform's answer broke off"; ok = false; break; }
+            if (n == 0) break;
+            if (reply->body.size() + (size_t)n > PLATFORM_MAX_REPLY) {
+                *error = "the platform's answer is too large";
+                ok = false;
+                break;
+            }
+            reply->body.append(buf, (size_t)n);
+        }
+        NATSUtil::secure_zero(buf, sizeof(buf));
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    return ok;
+}
+
+// A new user seed. esp_random() is a true RNG only while the radio is on;
+// on Ethernet it is off, so the bootloader's entropy source stands in for
+// the moment, which must not run alongside Wi-Fi.
+inline bool new_user_seed(std::string* seed) {
+    wifi_mode_t mode;
+    bool radio = esp_wifi_get_mode(&mode) == ESP_OK && mode != WIFI_MODE_NULL;
+    if (!radio) bootloader_random_enable();
+    char buf[NATSNKeys::KEY_BUF_SIZE];
+    bool ok = NATSNKeys::create_user_seed(buf, sizeof(buf));
+    if (!radio) bootloader_random_disable();
+    if (ok) seed->assign(buf);
+    NATSUtil::secure_zero(buf, sizeof(buf));
+    return ok;
+}
+
+// The device-held seed, in NVS key stone/seed.
+inline bool store_seed(const std::string& seed) {
+    nvs_handle_t h;
+    if (nvs_open("stone", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = put_str(h, "seed", seed) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+inline bool load_seed(std::string* seed) {
+    nvs_handle_t h;
+    if (nvs_open("stone", NVS_READONLY, &h) != ESP_OK) return false;
+    bool ok = get_str(h, "seed", *seed) == ESP_OK && !seed->empty();
+    nvs_close(h);
+    return ok;
+}
+
+// The .creds file for a JWT and a seed, as Go's jwt.FormatUserConfig writes it.
+inline std::string format_user_creds(const std::string& jwt, const std::string& seed) {
+    return "-----BEGIN NATS USER JWT-----\n" + jwt +
+           "\n------END NATS USER JWT------\n\n"
+           "************************* IMPORTANT *************************\n"
+           "NKEY Seed printed below can be used to sign and prove identity.\n"
+           "NKEYs are sensitive and should be treated as secrets.\n\n"
+           "-----BEGIN USER NKEY SEED-----\n" +
+           seed +
+           "\n------END USER NKEY SEED------\n\n"
+           "*************************************************************\n";
+}
+
+}  // namespace stone_detail
+
+/**
+ * Gets the Thing's NATS credential from the platform, as the agent's first
+ * boot does: signs in as the Thing, and takes the .creds the platform holds
+ * or, for an identity made with device_key, enrolls a key this device makes.
+ *
+ * The rule for a device-held key is the agent's: if the platform has no key
+ * for this Thing, make a new one, write it to NVS key stone/seed, then enroll
+ * it with POST /api/me/keys. Never send again a key the platform dropped. If
+ * the platform holds this device's key, use it; if it holds another, stop.
+ *
+ * config->code, if set, must be the code of the Thing that signs in. On
+ * success config->code is that code and config->creds the credential, which
+ * the caller stores (NVS key stone/creds, for stone_config_from_nvs()); the
+ * prefix, the servers and the CA are the caller's. Blocks for up to three
+ * HTTPS requests: call it from a task, after the network is up and
+ * nvs_flash_init(). On failure returns false and says why in *error (a
+ * static string); config is unchanged.
+ */
+inline bool stone_platform_bootstrap(const StonePlatform& p, StoneConfig* config, const char** error) {
+    using namespace stone_detail;
+    if (p.url.compare(0, 8, "https://") != 0 || p.url.size() <= 8) {
+        *error = "the platform URL must start https://";
+        return false;
+    }
+    if (p.identity.empty() || p.password.empty()) {
+        *error = "the Thing's email and password are both needed";
+        return false;
+    }
+    std::string base = p.url;
+    while (base.back() == '/') base.pop_back();
+
+    // 1. Sign in, with the NATS identity expanded: the one call that carries it.
+    cJSON* req = cJSON_CreateObject();
+    cJSON_AddStringToObject(req, "identity", p.identity.c_str());
+    cJSON_AddStringToObject(req, "password", p.password.c_str());
+    std::string body = json_print_scrubbed(req);
+    PlatformReply r;
+    bool answered = platform_request(base, p.ca, HTTP_METHOD_POST,
+                                     "/api/collections/things/auth-with-password?expand=nats_user", "", body, &r,
+                                     error);
+    scrub(body);
+    if (!answered) return false;
+    if (r.status == 400 || r.status == 401 || r.status == 403) {
+        *error = "the platform refused the Thing's email or password";
+        return false;
+    }
+    if (r.status == 404) { *error = "no Stone Age platform answers at that URL"; return false; }
+    if (r.status != 200) { *error = platform_status_error(r.status); return false; }
+
+    cJSON* auth = cJSON_ParseWithLength(r.body.data(), r.body.size());
+    const cJSON* record = cJSON_GetObjectItemCaseSensitive(auth, "record");
+    std::string token = json_str(auth, "token");
+    std::string code = json_str(record, "code");
+    std::string user_id = json_str(record, "nats_user");
+    PlatformUser u;
+    read_user(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(record, "expand"), "nats_user"), &u);
+    json_delete_scrubbed(auth);
+
+    // 2. Who signed in. A wrong code would put this device's data on
+    // another Thing, so it stops, as the agent does.
+    const char* refused = NULL;
+    if (token.empty() || code.empty()) refused = "the platform's answer is not a Thing signing in";
+    else if (!config->code.empty() && config->code != code)
+        refused = "the code set on this device is not the code of the Thing that signed in";
+    else if (user_id.empty() || !u.found) refused = "the Thing has no NATS identity on the platform";
+    if (refused != NULL) {
+        scrub(token);
+        *error = refused;
+        return false;
+    }
+
+    std::string creds;
+    if (!u.device_key) {
+        // 3. The platform holds the key: its .creds is the credential.
+        if (u.creds_file.empty()) refused = "the Thing's NATS identity has no credential on the platform";
+        else creds = u.creds_file;
+    } else {
+        // 4. The device holds the key.
+        std::string seed;
+        if (u.public_key.empty()) {
+            // Write first, then enroll: a crash in between leaves a key
+            // nobody enrolled, and the next run finds the platform empty.
+            char pub[NATSNKeys::KEY_BUF_SIZE];
+            PlatformReply e, g;
+            if (!new_user_seed(&seed) || !NATSNKeys::public_key(seed.c_str(), pub, sizeof(pub))) {
+                refused = "a NATS key could not be made";
+            } else if (!store_seed(seed)) {
+                refused = "the new NATS key could not be stored in NVS";
+            } else {
+                cJSON* keys = cJSON_CreateObject();
+                cJSON_AddStringToObject(keys, "nats_public_key", pub);
+                std::string enroll = json_print_scrubbed(keys);
+                if (!platform_request(base, p.ca, HTTP_METHOD_POST, "/api/me/keys", token, enroll, &e, error)) {
+                    refused = *error;
+                } else if (e.status == 409) {
+                    refused = "the platform has another key enrolled for this Thing: an owner or admin enrolled it. "
+                              "Revoke it on the platform to let this device enroll its own";
+                } else if (e.status != 200) {
+                    refused = platform_status_error(e.status);
+                } else if (!platform_request(base, p.ca, HTTP_METHOD_GET,
+                                             "/api/collections/nats_users/records/" + user_id, token, "", &g,
+                                             error)) {
+                    refused = *error;
+                } else if (g.status != 200) {
+                    refused = platform_status_error(g.status);
+                } else {
+                    // The identity again, for the JWT the platform signed.
+                    cJSON* again = cJSON_ParseWithLength(g.body.data(), g.body.size());
+                    read_user(again, &u);
+                    json_delete_scrubbed(again);
+                    if (u.public_key.empty()) refused = "the platform did not keep the enrolled key";
+                }
+            }
+        } else if (!load_seed(&seed)) {
+            refused = "the platform has a NATS key enrolled for this Thing, and this device has no seed for it. "
+                      "Revoke the key on the platform, and the device enrolls a new one";
+        }
+        if (refused == NULL) {
+            char mine[NATSNKeys::KEY_BUF_SIZE];
+            if (!NATSNKeys::public_key(seed.c_str(), mine, sizeof(mine))) {
+                refused = "the NATS seed stored on this device does not decode";
+            } else if (u.public_key != mine) {
+                refused = "the platform has another key enrolled for this Thing: an owner or admin enrolled it. "
+                          "Revoke it on the platform to let this device enroll its own";
+            } else if (u.jwt.empty()) {
+                refused = "the NATS key is enrolled, and the platform has signed no JWT for it: "
+                          "is the identity deactivated?";
+            } else {
+                creds = format_user_creds(u.jwt, seed);
+            }
+        }
+        scrub(seed);
+    }
+    scrub(token);
+    if (refused != NULL) {
+        scrub(creds);
+        *error = refused;
+        return false;
+    }
+    config->code = code;
+    scrub(config->creds);
+    config->creds.swap(creds);
+    return true;
+}
 
 #endif  // STONE_ESP32_H

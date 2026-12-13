@@ -8,6 +8,11 @@
 //   nvs <key> <b64 value>      set a string in NVS namespace "stone"
 //   nvsclear                   erase the namespace
 //   dns <ip>                   the resolver, for a server given by name
+//   platform <b64 url> <b64 identity> <b64 password> <b64 ca, or ->
+//                              stone_platform_bootstrap(), with the code from
+//                              NVS if set; stores the code and the creds in NVS
+//                              -> @ok <code>  or  @err <why>
+//   hasseed                    -> @ok yes|no: NVS key stone/seed is set
 //   start                      stone_config_from_nvs(), then StoneThing::start()
 //                              -> @ok  or  @err <why>
 //   publish <suffix> <b64 data>
@@ -140,6 +145,62 @@ static void cmd_nvsclear() {
     out("@ok");
 }
 
+// The NVS string for key, or "" when it is not set.
+static std::string nvs_get(const char* key) {
+    std::string value;
+    nvs_handle_t h;
+    if (nvs_open("stone", NVS_READONLY, &h) != ESP_OK) return value;
+    size_t len = 0;
+    if (nvs_get_str(h, key, NULL, &len) == ESP_OK && len > 0) {
+        value.resize(len);
+        if (nvs_get_str(h, key, &value[0], &len) == ESP_OK) value.resize(len - 1);
+        else value.clear();
+    }
+    nvs_close(h);
+    return value;
+}
+
+static void cmd_platform(char* args) {
+    char* f[4];
+    f[0] = strtok(args, " ");
+    for (int i = 1; i < 4; i++) f[i] = strtok(NULL, " ");
+    if (f[3] == NULL) { out("@err usage"); return; }
+    char* v[4] = {};
+    for (int i = 0; i < 4; i++) {
+        if (i == 3 && strcmp(f[3], "-") == 0) v[3] = strdup("");
+        else v[i] = unb64(f[i]);
+    }
+    if (v[0] == NULL || v[1] == NULL || v[2] == NULL || v[3] == NULL) {
+        for (int i = 0; i < 4; i++) free(v[i]);
+        out("@err base64");
+        return;
+    }
+    StonePlatform p;
+    p.url = v[0];
+    p.identity = v[1];
+    p.password = v[2];
+    p.ca = v[3];
+    for (int i = 0; i < 4; i++) free(v[i]);
+
+    StoneConfig config;
+    config.code = nvs_get("code");
+    const char* error = NULL;
+    if (!stone_platform_bootstrap(p, &config, &error)) {
+        out("@err %s", error);
+        return;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("stone", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_str(h, "code", config.code.c_str());
+        if (err == ESP_OK) err = nvs_set_str(h, "creds", config.creds.c_str());
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err == ESP_OK) out("@ok %s", config.code.c_str());
+    else out("@err %s", esp_err_to_name(err));
+}
+
 static void cmd_dns(char* args) {
     char* ip = strtok(args, " ");
     if (ip == NULL) { out("@err usage"); return; }
@@ -236,6 +297,8 @@ static void handle(char* line) {
     if (strcmp(line, "nvs") == 0) cmd_nvs(args);
     else if (strcmp(line, "nvsclear") == 0) cmd_nvsclear();
     else if (strcmp(line, "dns") == 0) cmd_dns(args);
+    else if (strcmp(line, "platform") == 0) cmd_platform(args);
+    else if (strcmp(line, "hasseed") == 0) out("@ok %s", nvs_get("seed").empty() ? "no" : "yes");
     else if (strcmp(line, "start") == 0) cmd_start();
     else if (strcmp(line, "publish") == 0) cmd_publish(args);
     else if (strcmp(line, "report") == 0) cmd_report(args);

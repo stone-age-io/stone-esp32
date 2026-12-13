@@ -220,6 +220,25 @@ func (a *account) thing(code, prefix string) []byte {
 	u, _ := nkeys.CreateUser()
 	pub, _ := u.PublicKey()
 	seed, _ := u.Seed()
+	creds, err := jwt.FormatUserConfig(a.thingJWT(pub, code, prefix), seed)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return creds
+}
+
+// thingJWT signs a Thing's JWT, with the role thing() gives.
+func (a *account) thingJWT(pub, code, prefix string) string {
+	a.t.Helper()
+	userJWT, err := thingClaims(pub, code, prefix).Encode(a.key)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return userJWT
+}
+
+// thingClaims is the NATS role a Thing gets, the README's, for its public key.
+func thingClaims(pub, code, prefix string) *jwt.UserClaims {
 	c := jwt.NewUserClaims(pub)
 	c.Pub.Allow.Add(
 		prefix+".>",
@@ -233,15 +252,7 @@ func (a *account) thing(code, prefix string) []byte {
 		"_INBOX_"+code+".>",
 	)
 	c.Resp = &jwt.ResponsePermission{MaxMsgs: 1}
-	userJWT, err := c.Encode(a.key)
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	creds, err := jwt.FormatUserConfig(userJWT, seed)
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	return creds
+	return c
 }
 
 // user makes a user in the account: its public key, JWT and .creds file.

@@ -24,7 +24,7 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
 | 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
-It pins nats-esp32 v2.0.0. What each board covered is in Results, below.
+It pins nats-esp32 v2.1.0. What each board covered is in Results, below.
 
 The [ESPHome component](docs/esphome.md) is phase 6, in four steps. The plan is
 `plans/esp32-esphome.md` in the platform repo. Its checklist has run on an
@@ -177,6 +177,41 @@ before storing it. The check does not connect. It catches a missing field, a
 code or a prefix that cannot be a subject, a server URL that does not parse,
 and a `.creds` file without a JWT and a seed.
 
+### From the platform
+
+A device can get its credential from the Stone Age platform instead, as the
+agent's `platform` mode does, with the Thing's email and password:
+
+```cpp
+StonePlatform platform;
+platform.url = "https://platform.example.com";
+platform.identity = "s01@things.example.com";
+platform.password = password;  // printed once, when the Thing was made
+StoneConfig config;            // config.code, if set, is checked
+const char* error = nullptr;
+if (!stone_platform_bootstrap(platform, &config, &error)) ESP_LOGE(TAG, "%s", error);
+// config.code and config.creds: store them in NVS (code, creds)
+```
+
+It signs in as the Thing and takes the credential its NATS identity carries.
+For an identity made with `device_key`, the device makes its own NKey seed,
+stores it in NVS key `stone/seed`, enrolls the public key (`POST
+/api/me/keys`), and builds its `.creds` from the JWT the platform signs; the
+seed never leaves the device. The rule is the agent's: if the platform has no
+key for the Thing, make a new one; if it has this device's, use it; if it has
+another, stop and say so. A key the platform dropped is never sent again.
+
+The prefix and the servers still come from NVS: a Thing cannot yet read its
+type's prefix template or the platform's server list
+(`plans/esp32-platform-bootstrap.md`, phase 4). The call blocks for up to
+three HTTPS requests, so run it from a task with 8 KB of stack or more. It
+checks the platform's certificate against `platform.ca`, or ESP-IDF's
+certificate bundle without one, and follows no redirects.
+
+Before Wi-Fi starts, ESP-IDF's random numbers come from no true source, so
+for a device off Wi-Fi (on Ethernet) the call turns on the bootloader's
+entropy source while it makes the seed.
+
 ## Tests
 
 `tests/qemu/` runs the layer on an emulated ESP32 against a real `nats-server`
@@ -184,7 +219,9 @@ in operator mode, on ESP-IDF 5.5 and 6.0, on every push. CI also builds the
 example for ESP32, ESP32-C3, ESP32-S3 and ESP32-C6.
 
 The scenarios dial `nats://`, `tls://` and `wss://`, so each transport is
-checked against a real server. Plain `ws://` is the same path with TLS off and
+checked against a real server. The platform bootstrap runs against a fake
+platform, its three routes over HTTPS, and a real server checks the
+credential it gets. Plain `ws://` is the same path with TLS off and
 has only been run by hand.
 
 ## Releasing
