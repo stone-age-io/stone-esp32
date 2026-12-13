@@ -200,11 +200,14 @@ func (f *fakePlatform) state() (publicKey string, enrolls int) {
 // HTTPS requests, each a TLS handshake in QEMU, so it waits longer than do.
 func bootstrap(d *device, url, identity, password, ca string) string {
 	d.t.Helper()
-	caArg := "-"
-	if ca != "" {
-		caArg = b64(ca)
+	// An empty field is "-": its base64 would be no field at all.
+	arg := func(s string) string {
+		if s == "" {
+			return "-"
+		}
+		return b64(s)
 	}
-	if _, err := d.stdin.Write([]byte("platform " + b64(url) + " " + b64(identity) + " " + b64(password) + " " + caArg + "\n")); err != nil {
+	if _, err := d.stdin.Write([]byte("platform " + arg(url) + " " + arg(identity) + " " + arg(password) + " " + arg(ca) + "\n")); err != nil {
 		d.t.Fatal(err)
 	}
 	return d.reply(6 * handshakeTimeout)

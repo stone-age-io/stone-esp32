@@ -8,7 +8,8 @@
 //   nvs <key> <b64 value>      set a string in NVS namespace "stone"
 //   nvsclear                   erase the namespace
 //   dns <ip>                   the resolver, for a server given by name
-//   platform <b64 url> <b64 identity> <b64 password> <b64 ca, or ->
+//   platform <b64 url> <b64 identity> <b64 password> <b64 ca>
+//                              (- for an empty field)
 //                              stone_platform_bootstrap(), with the code from
 //                              NVS if set; stores the code and the creds in NVS
 //                              -> @ok <code>  or  @err <why>
@@ -167,7 +168,7 @@ static void cmd_platform(char* args) {
     if (f[3] == NULL) { out("@err usage"); return; }
     char* v[4] = {};
     for (int i = 0; i < 4; i++) {
-        if (i == 3 && strcmp(f[3], "-") == 0) v[3] = strdup("");
+        if (strcmp(f[i], "-") == 0) v[i] = strdup("");
         else v[i] = unb64(f[i]);
     }
     if (v[0] == NULL || v[1] == NULL || v[2] == NULL || v[3] == NULL) {
