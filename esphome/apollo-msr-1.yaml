@@ -1,0 +1,215 @@
+# An Apollo Automation MSR-1 (ESP32-C3, 4 MB) as a Stone Age Thing: its
+# sensors and stone_esp32, nothing else. The radar's presence, the BME280's
+# readings and the light level go to the twin. No BLE (AtomS3 Lites scan, see
+# atoms3-ble.yaml) and no Home Assistant API, so the image fits Apollo's
+# partitions with room to spare.
+#
+# The hardware is copied from Apollo's Core.yaml (ApolloAutomation/MSR-1,
+# Integrations/ESPHome, commit 27cc55a): pins, radar, BME280 and its offsets,
+# LTR390, reset button. Apollo's firmware is not used.
+#
+# The identity is set at /stone (web_config): choose the platform, give the
+# Thing's email and password and its prefix. secrets.yaml holds:
+#
+#   wifi_ssid: my-network
+#   wifi_password: my-password
+#   web_password: a-long-password
+#   ota_password: apolloautomation
+#
+# From Apollo's firmware, over the air: the device has the same name
+# (apollo-msr-1-<mac>) and the same partitions, so
+#
+#   esphome upload apollo-msr-1.yaml --device apollo-msr-1-xxxxxx.local
+#
+# replaces it. ota_password must be the one the device has now: Apollo's
+# default is "apolloautomation".
+#
+# An upload signs in with the password in this file, so a new password takes
+# two uploads. First, with the old one still in secrets.yaml, add
+#
+#   esphome:
+#     on_boot:
+#       - lambda: 'id(ota_main).set_auth_password("the-new-password");'
+#
+# and upload. Then put the new one in secrets.yaml, remove the lambda, and
+# upload again.
+
+substitutions:
+  # Corrections added to the BME280's readings: the board warms it. Apollo's
+  # defaults (its offsets 14.54 and -18.86, which it subtracts).
+  temperature_correction: "-14.54"
+  humidity_correction: "18.86"
+
+esphome:
+  name: apollo-msr-1
+  friendly_name: Apollo MSR-1
+  name_add_mac_suffix: true
+  on_boot:
+    - priority: 900
+      then:
+        # The radar module has its own Bluetooth, for HLK's app, with a
+        # default password. Apollo turns it off at boot; so do we.
+        - switch.turn_off: radar_bluetooth
+
+esp32:
+  variant: esp32c3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none  # as Apollo's non-BLE build
+  # With no network it opens a hotspot to set a new one (captive_portal).
+  ap:
+    ssid: "Apollo MSR1 Hotspot"
+
+captive_portal:
+
+# The page needs the web server, and the web server needs a password: with
+# none, anybody on the network can give the device another identity.
+web_server:
+  version: 3
+  auth:
+    type: digest
+    username: admin
+    password: !secret web_password
+  # A "Stone Age settings" link on ESPHome's page, to /stone.
+  js_include: stone-link.js
+
+ota:
+  - platform: esphome
+    id: ota_main
+    password: !secret ota_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+stone_esp32:
+  id: stone
+  web_config: true
+  # Defaults the page can change.
+  platform_url: https://platform.example.com
+  servers: wss://nats.example.com:443
+
+i2c:
+  sda: GPIO1
+  scl: GPIO0
+
+uart:
+  tx_pin: GPIO21
+  rx_pin: GPIO20
+  baud_rate: 256000
+  parity: NONE
+  stop_bits: 1
+
+ld2410:
+
+switch:
+  - platform: ld2410
+    bluetooth:
+      id: radar_bluetooth
+      internal: true
+  - platform: factory_reset
+    id: factory_reset_switch
+    internal: true
+
+binary_sensor:
+  - platform: ld2410
+    has_target:
+      name: Presence
+      id: radar_has_target
+  # The button: held 5 s, a factory reset (Wi-Fi and the Stone Age identity).
+  - platform: gpio
+    id: reset_button
+    internal: true
+    pin:
+      number: GPIO9
+      inverted: true
+      ignore_strapping_warning: true
+      mode:
+        input: true
+        pullup: true
+    on_click:
+      min_length: 5s
+      max_length: 60s
+      then:
+        - switch.turn_on: factory_reset_switch
+
+sensor:
+  - platform: bme280_i2c
+    address: 0x76
+    update_interval: 60s
+    temperature:
+      name: Temperature
+      id: bme280temperature
+      filters:
+        - offset: ${temperature_correction}
+    pressure:
+      name: Pressure
+      id: bme280pressure
+    humidity:
+      name: Humidity
+      id: bme280humidity
+      filters:
+        - offset: ${humidity_correction}
+
+  - platform: ltr390
+    update_interval: 60s
+    light:
+      name: Light
+      id: ltr390light
+
+  # Memory, for the fit check: free heap and the largest block, in the log.
+  - platform: template
+    name: "Free heap"
+    unit_of_measurement: B
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return heap_caps_get_free_size(MALLOC_CAP_INTERNAL);'
+  - platform: template
+    name: "Largest free block"
+    unit_of_measurement: B
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);'
+  - platform: template
+    name: "Lowest free heap"
+    unit_of_measurement: B
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);'
+
+interval:
+  # Presence: reported when it changes, and once a minute anyway.
+  - interval: 1s
+    then:
+      - lambda: |-
+          static int last = -1;
+          static uint32_t last_ms = 0;
+          int now = id(radar_has_target).state ? 1 : 0;
+          if (now == last && millis() - last_ms < 60000) return;
+          if (id(stone).report("presence", now ? "true" : "false")) {
+            last = now;
+            last_ms = millis();
+          }
+
+  # The environment, once a minute: the sensors read every 60 s.
+  - interval: 60s
+    then:
+      - lambda: |-
+          auto put = [](const char *prop, float v, int decimals) {
+            if (std::isnan(v)) return;
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%.*f", decimals, v);
+            id(stone).report(prop, buf);
+          };
+          put("temp", id(bme280temperature).state, 1);
+          put("humidity", id(bme280humidity).state, 1);
+          put("pressure", id(bme280pressure).state, 1);
+          put("lux", id(ltr390light).state, 0);

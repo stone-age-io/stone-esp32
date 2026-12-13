@@ -1,0 +1,129 @@
+# An M5Stack AtomS3 Lite (ESP32-S3, 8 MB) as a Stone Age Thing that listens
+# for BLE: the devices it hears go out as a summary every 10 s on
+# <prefix>.evt.ble, as {"devices":[{"mac":"AA:BB:..","rssi":-60},...]}.
+# The Apollo MSR-1s do the room sensing (apollo-msr-1.yaml); these do BLE.
+#
+# The identity is set at /stone (web_config): choose the platform, give the
+# Thing's email and password and its prefix. secrets.yaml holds:
+#
+#   wifi_ssid: my-network
+#   wifi_password: my-password
+#   web_password: a-long-password
+#   ota_password: a-long-password
+#
+# The first flash is over USB (esphome run atoms3-ble.yaml), unless the Atom
+# already runs ESPHome with that OTA password; after that, over the air.
+
+esphome:
+  name: atoms3-ble
+  friendly_name: AtomS3 BLE
+  name_add_mac_suffix: true
+
+esp32:
+  variant: esp32s3
+  flash_size: 8MB
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "AtomS3 BLE Hotspot"
+
+captive_portal:
+
+# The page needs the web server, and the web server needs a password: with
+# none, anybody on the network can give the device another identity.
+web_server:
+  version: 3
+  auth:
+    type: digest
+    username: admin
+    password: !secret web_password
+  # A "Stone Age settings" link on ESPHome's page, to /stone.
+  js_include: stone-link.js
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+stone_esp32:
+  id: stone
+  web_config: true
+  # Defaults the page can change.
+  platform_url: https://platform.example.com
+  servers: wss://nats.example.com:443
+
+esp32_ble_tracker:
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            // The strongest signal per device until the next summary. Capped,
+            // so a crowded room cannot grow it without bound.
+            auto &seen = id(ble_seen);
+            uint64_t mac = x.address_uint64();
+            auto it = seen.find(mac);
+            if (it != seen.end()) {
+              if (x.get_rssi() > it->second) it->second = x.get_rssi();
+            } else if (seen.size() < 32) {
+              seen[mac] = x.get_rssi();
+            }
+
+globals:
+  - id: ble_seen
+    type: std::map<uint64_t, int>
+    restore_value: no
+
+interval:
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(ble_seen).empty();'
+          then:
+            - stone_esp32.publish:
+                suffix: evt.ble
+                data: !lambda |-
+                  std::string out = "{\"devices\":[";
+                  char buf[48];
+                  bool first = true;
+                  for (auto &d : id(ble_seen)) {
+                    uint64_t m = d.first;
+                    snprintf(buf, sizeof(buf), "%s{\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\",\"rssi\":%d}",
+                             first ? "" : ",", (unsigned) (m >> 40) & 0xFF, (unsigned) (m >> 32) & 0xFF,
+                             (unsigned) (m >> 24) & 0xFF, (unsigned) (m >> 16) & 0xFF, (unsigned) (m >> 8) & 0xFF,
+                             (unsigned) m & 0xFF, d.second);
+                    out += buf;
+                    first = false;
+                  }
+                  id(ble_seen).clear();
+                  return out + "]}";
+
+sensor:
+  # Memory, for the fit check: free heap and the largest block, in the log.
+  - platform: template
+    name: "Free heap"
+    unit_of_measurement: B
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return heap_caps_get_free_size(MALLOC_CAP_INTERNAL);'
+  - platform: template
+    name: "Largest free block"
+    unit_of_measurement: B
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);'
+  - platform: template
+    name: "Lowest free heap"
+    unit_of_measurement: B
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);'
