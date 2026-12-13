@@ -7,5 +7,5 @@ dependencies:
   # Public: stone_esp32.h includes it.
   nats-esp32:
     git: https://github.com/stone-age-io/nats-esp32.git
-    version: "v2.1.0"
+    version: "v3.0.0"
     public: true

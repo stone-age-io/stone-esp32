@@ -24,7 +24,9 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
 | 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
-It pins nats-esp32 v2.1.0. What each board covered is in Results, below.
+It pins nats-esp32 v3.0.0, which brings no libsodium, so it builds next to
+ESPHome's encrypted `api:`. What each board covered is in Results, below:
+those runs were on v2.1.0.
 
 The [ESPHome component](docs/esphome.md) is phase 6, in four steps. The plan is
 `plans/esp32-esphome.md` in the platform repo. Its checklist has run on an
