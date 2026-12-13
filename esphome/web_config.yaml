@@ -1,0 +1,68 @@
+# An ESPHome device whose identity is set at /stone on its web server, not
+# in this file: one build for every Thing of a type. secrets.yaml holds the
+# Wi-Fi and the web server's password:
+#
+#   wifi_ssid: my-network
+#   wifi_password: my-password
+#   web_password: a-long-password
+#
+# Flash it, open http://stone-web.local/stone, give it a code, a prefix and
+# the Thing's .creds file, and save. See docs/esphome.md.
+
+substitutions:
+  board: esp32dev  # CI builds it for each chip with -s board <board>
+
+esphome:
+  name: stone-web
+
+esp32:
+  board: ${board}
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+# The page needs the web server, and the web server needs a password: with
+# none, anybody on the network can give the device another identity.
+web_server:
+  version: 3
+  auth:
+    type: digest
+    username: admin
+    password: !secret web_password
+
+ota:
+  - platform: esphome
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+stone_esp32:
+  id: stone
+  web_config: true
+  # A default the page can change. The code, the prefix and the credential
+  # come from the page alone.
+  servers: tls://nats.example.com:4222
+
+  commands:
+    # <prefix>.cmd.restart
+    - name: restart
+      then:
+        - delay: 500ms
+        - lambda: 'App.safe_reboot();'
+
+sensor:
+  # Reported state: the signal strength, in the twin as thing.<code>.rssi.
+  - platform: wifi_signal
+    name: rssi
+    update_interval: 60s
+    on_value:
+      - stone_esp32.report:
+          prop: rssi
+          json: !lambda 'return to_string((int) x);'

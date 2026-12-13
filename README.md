@@ -100,8 +100,9 @@ command.
 `esphome/components/stone_esp32` makes an ESPHome device a Thing, for a device
 whose sensors are better described in YAML than written in C++. The YAML gives
 the identity, and actions, lambdas and triggers make this library's calls. The
-credential is compiled into the firmware, not read from NVS. See
-[ESPHome](docs/esphome.md).
+credential is compiled into the firmware. Alternatively, with `web_config:
+true`, a page on ESPHome's web server writes the identity to the NVS namespace
+below. See [ESPHome](docs/esphome.md).
 
 ## The NATS role
 
@@ -169,6 +170,12 @@ esptool.py write_flash 0x9000 stone-nvs.bin   # the default nvs partition
 This replaces the whole `nvs` partition, so it rewrites the identity whole: to
 move a board between servers, generate a new image rather than editing keys.
 Both commands have been run against an ESP32-S3.
+
+An application that takes the identity some other way, such as from a page or
+a serial console, can check it with `stone_config_check(config, &error)`
+before storing it. The check does not connect. It catches a missing field, a
+code or a prefix that cannot be a subject, a server URL that does not parse,
+and a `.creds` file without a JWT and a seed.
 
 ## Tests
 

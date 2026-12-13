@@ -85,6 +85,82 @@ inline void scrub(std::string& s) {
     s.clear();
 }
 
+// Parses "nats://a:4222,tls://b:4222", or "wss://host[:443][/path]". Every
+// URL has the same scheme, because the transport and TLS are one setting
+// for the whole client. A ws:// or wss:// URL may carry the path Caddy or
+// another proxy routes on; without one it is "/", as a browser dials. On
+// failure *error says why (a static string).
+inline bool parse_servers(const std::string& s, std::vector<std::string>& hosts, std::vector<int>& ports,
+                          std::vector<std::string>& paths, bool& tls, bool& websocket, const char** error) {
+    size_t start = 0;
+    int scheme = -1;  // 0 nats, 1 tls, 2 ws, 3 wss
+    while (start <= s.size()) {
+        size_t end = s.find(',', start);
+        if (end == std::string::npos) end = s.size();
+        std::string url = s.substr(start, end - start);
+        start = end + 1;
+        while (!url.empty() && url[0] == ' ') url.erase(0, 1);
+        while (!url.empty() && url.back() == ' ') url.pop_back();
+        if (url.empty()) continue;
+
+        int this_scheme;
+        int default_port;
+        if (url.compare(0, 7, "nats://") == 0) { this_scheme = 0; default_port = 4222; url.erase(0, 7); }
+        else if (url.compare(0, 6, "tls://") == 0) { this_scheme = 1; default_port = 4222; url.erase(0, 6); }
+        else if (url.compare(0, 5, "ws://") == 0) { this_scheme = 2; default_port = 80; url.erase(0, 5); }
+        else if (url.compare(0, 6, "wss://") == 0) { this_scheme = 3; default_port = 443; url.erase(0, 6); }
+        else { *error = "a server URL must start nats://, tls://, ws:// or wss://"; return false; }
+        if (scheme != -1 && scheme != this_scheme) { *error = "server URLs mix schemes"; return false; }
+        scheme = this_scheme;
+
+        // The path, before the port: a host name never holds a slash.
+        std::string path = "/";
+        size_t slash = url.find('/');
+        if (slash != std::string::npos) {
+            path = url.substr(slash);
+            url.erase(slash);
+        }
+
+        int port = default_port;
+        size_t colon = url.rfind(':');
+        if (colon != std::string::npos) {
+            port = atoi(url.c_str() + colon + 1);
+            url.erase(colon);
+        }
+        if (url.empty() || port < 1 || port > 65535) { *error = "a server URL has no host or a bad port"; return false; }
+        hosts.push_back(url);
+        ports.push_back(port);
+        paths.push_back(path);
+    }
+    if (hosts.empty()) { *error = "no server URLs"; return false; }
+    tls = scheme == 1 || scheme == 3;
+    websocket = scheme == 2 || scheme == 3;
+    return true;
+}
+
+// A Thing's code: one subject token, and one token of a twin key.
+inline bool valid_code(const std::string& c) {
+    return valid_prop(c.c_str()) && c.find('.') == std::string::npos;
+}
+
+// A subject prefix: dot-separated tokens, none empty, no wildcard, no space.
+inline bool valid_prefix(const std::string& p) {
+    if (p.empty() || p.front() == '.' || p.back() == '.' || p.find("..") != std::string::npos) return false;
+    for (char c : p) {
+        if (c <= ' ' || c == 0x7f || c == '*' || c == '>') return false;
+    }
+    return true;
+}
+
+// One NVS string, or erases the key when value is empty. Does not commit.
+inline esp_err_t put_str(nvs_handle_t h, const char* key, const std::string& value) {
+    if (value.empty()) {
+        esp_err_t err = nvs_erase_key(h, key);
+        return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+    }
+    return nvs_set_str(h, key, value.c_str());
+}
+
 }  // namespace stone_detail
 
 /**
@@ -113,6 +189,42 @@ inline bool stone_config_from_nvs(StoneConfig* out, const char** error) {
     nvs_close(h);
     if (!ok) stone_detail::scrub(out->creds);
     return ok;
+}
+
+/**
+ * Checks a config without connecting: creds, code, prefix and servers are
+ * there, the code and the prefix can be subjects, the server URLs parse, and
+ * creds holds both parts of a .creds file. start() still checks the JWT and
+ * the seed themselves. On failure returns false and says why in *error (a
+ * static string).
+ */
+inline bool stone_config_check(const StoneConfig& c, const char** error) {
+    if (c.code.empty()) { *error = "the code is missing"; return false; }
+    if (!stone_detail::valid_code(c.code)) {
+        *error = "a code holds letters, digits, -, _, / and =";
+        return false;
+    }
+    if (c.prefix.empty()) { *error = "the prefix is missing"; return false; }
+    if (!stone_detail::valid_prefix(c.prefix)) {
+        *error = "the prefix is not a subject: dot-separated tokens, no spaces, no * or >";
+        return false;
+    }
+    if (c.servers.empty()) { *error = "the servers are missing"; return false; }
+    std::vector<std::string> hosts, paths;
+    std::vector<int> ports;
+    bool tls, websocket;
+    if (!stone_detail::parse_servers(c.servers, hosts, ports, paths, tls, websocket, error)) return false;
+    if (c.creds.empty()) { *error = "the .creds file is missing"; return false; }
+    if (c.creds.find("BEGIN NATS USER JWT") == std::string::npos ||
+        c.creds.find("BEGIN USER NKEY SEED") == std::string::npos) {
+        *error = "the .creds file does not hold a user JWT and NKey seed";
+        return false;
+    }
+    if (!c.ca.empty() && c.ca.find("-----BEGIN CERTIFICATE-----") == std::string::npos) {
+        *error = "the CA is not a PEM certificate";
+        return false;
+    }
+    return true;
 }
 
 class StoneThing {
@@ -302,57 +414,9 @@ class StoneThing {
         if (on_connect) on_connect();
     }
 
-    // Parses "nats://a:4222,tls://b:4222", or "wss://host[:443][/path]". Every
-    // URL has the same scheme, because the transport and TLS are one setting
-    // for the whole client. A ws:// or wss:// URL may carry the path Caddy or
-    // another proxy routes on; without one it is "/", as a browser dials.
     bool parse_servers(std::vector<std::string>& hosts, std::vector<int>& ports,
                        std::vector<std::string>& paths, bool& tls, bool& websocket) {
-        const std::string& s = config.servers;
-        size_t start = 0;
-        int scheme = -1;  // 0 nats, 1 tls, 2 ws, 3 wss
-        while (start <= s.size()) {
-            size_t end = s.find(',', start);
-            if (end == std::string::npos) end = s.size();
-            std::string url = s.substr(start, end - start);
-            start = end + 1;
-            while (!url.empty() && url[0] == ' ') url.erase(0, 1);
-            while (!url.empty() && url.back() == ' ') url.pop_back();
-            if (url.empty()) continue;
-
-            int this_scheme;
-            int default_port;
-            if (url.compare(0, 7, "nats://") == 0) { this_scheme = 0; default_port = 4222; url.erase(0, 7); }
-            else if (url.compare(0, 6, "tls://") == 0) { this_scheme = 1; default_port = 4222; url.erase(0, 6); }
-            else if (url.compare(0, 5, "ws://") == 0) { this_scheme = 2; default_port = 80; url.erase(0, 5); }
-            else if (url.compare(0, 6, "wss://") == 0) { this_scheme = 3; default_port = 443; url.erase(0, 6); }
-            else { error_ = "a server URL must start nats://, tls://, ws:// or wss://"; return false; }
-            if (scheme != -1 && scheme != this_scheme) { error_ = "server URLs mix schemes"; return false; }
-            scheme = this_scheme;
-
-            // The path, before the port: a host name never holds a slash.
-            std::string path = "/";
-            size_t slash = url.find('/');
-            if (slash != std::string::npos) {
-                path = url.substr(slash);
-                url.erase(slash);
-            }
-
-            int port = default_port;
-            size_t colon = url.rfind(':');
-            if (colon != std::string::npos) {
-                port = atoi(url.c_str() + colon + 1);
-                url.erase(colon);
-            }
-            if (url.empty() || port < 1 || port > 65535) { error_ = "a server URL has no host or a bad port"; return false; }
-            hosts.push_back(url);
-            ports.push_back(port);
-            paths.push_back(path);
-        }
-        if (hosts.empty()) { error_ = "no server URLs"; return false; }
-        tls = scheme == 1 || scheme == 3;
-        websocket = scheme == 2 || scheme == 3;
-        return true;
+        return stone_detail::parse_servers(config.servers, hosts, ports, paths, tls, websocket, &error_);
     }
 
 public:

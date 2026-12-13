@@ -1,13 +1,19 @@
 # stone_esp32 for ESPHome: an ESPHome device as a Thing on the Stone Age
 # platform. This file only checks the YAML and generates the C++. The work is
 # the library's, include/stone_esp32.h at the root of this repo.
+import logging
 from pathlib import Path
 
 from esphome import automation
 import esphome.codegen as cg
+from esphome.components import web_server_base
 from esphome.components.esp32 import add_idf_component, require_certificate_bundle
+from esphome.components.web_server_base import CONF_WEB_SERVER_BASE_ID
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_LAMBDA, CONF_NAME, CONF_TRIGGER_ID
+from esphome.const import CONF_AUTH, CONF_ID, CONF_LAMBDA, CONF_NAME, CONF_TRIGGER_ID
+import esphome.final_validate as fv
+
+_LOGGER = logging.getLogger(__name__)
 
 CODEOWNERS = []
 DEPENDENCIES = ["network"]
@@ -24,6 +30,10 @@ CONF_SUFFIX = "suffix"
 CONF_DATA = "data"
 CONF_DESIRED = "desired"
 CONF_COMMANDS = "commands"
+CONF_WEB_CONFIG = "web_config"
+
+# The identity. Without web_config the YAML must give all four.
+IDENTITY = (CONF_CODE, CONF_PREFIX, CONF_SERVERS, CONF_CREDS)
 
 stone_esp32_ns = cg.esphome_ns.namespace("stone_esp32")
 StoneComponent = stone_esp32_ns.class_("StoneComponent", cg.Component)
@@ -32,15 +42,36 @@ StoneComponent = stone_esp32_ns.class_("StoneComponent", cg.Component)
 # stone-esp32 repo, so the library is the same checkout, at the same ref.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
+
+def _identity_given(config):
+    # With web_config the identity can come from the page instead, so each
+    # key of it is a default the page may override.
+    if not config[CONF_WEB_CONFIG]:
+        missing = [k for k in IDENTITY if k not in config]
+        if missing:
+            raise cv.Invalid(
+                f"{', '.join(missing)} required, unless web_config: true sets "
+                "the identity from the web server"
+            )
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(StoneComponent),
-            cv.Required(CONF_CODE): cv.string_strict,
-            cv.Required(CONF_PREFIX): cv.string_strict,
-            cv.Required(CONF_SERVERS): cv.string_strict,
-            cv.Required(CONF_CREDS): cv.sensitive(cv.string_strict),
+            cv.Optional(CONF_CODE): cv.string_strict,
+            cv.Optional(CONF_PREFIX): cv.string_strict,
+            cv.Optional(CONF_SERVERS): cv.string_strict,
+            cv.Optional(CONF_CREDS): cv.sensitive(cv.string_strict),
             cv.Optional(CONF_CA): cv.string_strict,
+            # A page at /stone on the web server sets the identity, kept in
+            # NVS namespace "stone" as the library provisions it. A key the
+            # page sets overrides the YAML's.
+            cv.Optional(CONF_WEB_CONFIG, default=False): cv.boolean,
+            cv.OnlyWith(CONF_WEB_SERVER_BASE_ID, "web_server_base"): cv.use_id(
+                web_server_base.WebServerBase
+            ),
             # An access point can hold a station associated while dropping its
             # traffic: no retry recovers that, so the device restarts itself.
             # 0s turns it off.
@@ -69,20 +100,48 @@ CONFIG_SCHEMA = cv.All(
             ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
+    _identity_given,
     cv.only_on_esp32,
     cv.only_with_framework("esp-idf"),
 )
 
 
+def _final_validate(config):
+    if not config[CONF_WEB_CONFIG]:
+        return
+    if CONF_WEB_SERVER_BASE_ID not in config:
+        raise cv.Invalid(
+            "web_config needs the web server: add web_server: to the YAML",
+            path=[CONF_WEB_CONFIG],
+        )
+    web_server = fv.full_config.get().get("web_server", {})
+    if CONF_AUTH not in web_server:
+        _LOGGER.warning(
+            "stone_esp32 web_config: web_server has no auth, so anybody on the "
+            "network can replace this Thing's identity at /stone"
+        )
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
-    cg.add(var.set_code(config[CONF_CODE]))
-    cg.add(var.set_prefix(config[CONF_PREFIX]))
-    cg.add(var.set_servers(config[CONF_SERVERS]))
-    cg.add(var.set_creds(config[CONF_CREDS]))
+    if CONF_CODE in config:
+        cg.add(var.set_code(config[CONF_CODE]))
+    if CONF_PREFIX in config:
+        cg.add(var.set_prefix(config[CONF_PREFIX]))
+    if CONF_SERVERS in config:
+        cg.add(var.set_servers(config[CONF_SERVERS]))
+    if CONF_CREDS in config:
+        cg.add(var.set_creds(config[CONF_CREDS]))
     if CONF_CA in config:
         cg.add(var.set_ca(config[CONF_CA]))
+    if config[CONF_WEB_CONFIG]:
+        cg.add_define("USE_STONE_ESP32_WEB_CONFIG")
+        base = await cg.get_variable(config[CONF_WEB_SERVER_BASE_ID])
+        cg.add(var.set_web_server_base(base))
     cg.add(
         var.set_restart_after_disconnected(
             config[CONF_RESTART_AFTER_DISCONNECTED].total_seconds

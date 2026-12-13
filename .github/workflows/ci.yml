@@ -43,8 +43,12 @@ jobs:
         shell: bash
         run: |
           # Not a credential: the build only needs the strings to exist.
-          printf 'wifi_ssid: ci\nwifi_password: ci-password\nstone_creds: ci\n' > secrets.yaml
+          printf 'wifi_ssid: ci\nwifi_password: ci-password\nstone_creds: ci\nweb_password: ci-password\n' > secrets.yaml
           esphome -s board ${{ matrix.board }} compile example.yaml
+      - name: Compile the web_config example
+        working-directory: esphome
+        shell: bash
+        run: esphome -s board ${{ matrix.board }} compile web_config.yaml
       - name: Compile it as users get it, from git at this commit
         if: matrix.board == 'esp32dev'
         working-directory: esphome

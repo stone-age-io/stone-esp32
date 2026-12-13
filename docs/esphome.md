@@ -46,21 +46,26 @@ This device connects. It answers `$SRV.PING`, `$SRV.INFO`, `$SRV.STATS` and
 until the YAML adds a report, an event or a command.
 
 `esphome/example.yaml` is a complete device that uses every feature on this
-page. CI compiles it for each chip, and the board checklist at the end of this
+page except the web page. `esphome/web_config.yaml` is a device whose identity
+comes from the web page (§10). CI compiles it for each chip, and the board checklist at the end of this
 page runs it on hardware.
 
 ## 3. Configuration
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `code` | string | required | The Thing's code. Every subject and every twin key carries it. |
-| `prefix` | string | required | The Thing's subject prefix, such as `sensor.S01`. |
-| `servers` | string | required | One URL, or several separated by commas: `nats://`, `tls://`, `ws://` or `wss://host:port[/path]`. The client moves to the next URL after a failure. |
-| `creds` | string | required | The Thing's `.creds` file, as the console downloads it. Keep it in `secrets.yaml`. |
+| `code` | string | required\* | The Thing's code. Every subject and every twin key carries it. |
+| `prefix` | string | required\* | The Thing's subject prefix, such as `sensor.S01`. |
+| `servers` | string | required\* | One URL, or several separated by commas: `nats://`, `tls://`, `ws://` or `wss://host:port[/path]`. The client moves to the next URL after a failure. |
+| `creds` | string | required\* | The Thing's `.creds` file, as the console downloads it. Keep it in `secrets.yaml`. |
 | `ca` | string | the certificate bundle | A PEM certificate for the server's CA. Without it, the device checks the server against ESP-IDF's certificate bundle. |
+| `web_config` | boolean | `false` | A page at `/stone` on the web server sets the identity. See §10. |
 | `restart_after_disconnected` | time | `10min` | The device restarts itself after this long with no connection. `0s` stops that. |
 | `desired` | list | empty | Desired state. See §5. |
 | `commands` | list | empty | Commands. See §6. |
+
+\* With `web_config: true`, each of these is optional. A value in the YAML is
+a default that the page can override.
 
 An access point can hold a station associated and still drop its traffic. No
 retry recovers from that, which is why `restart_after_disconnected` exists.
@@ -221,28 +226,129 @@ Keep `creds` in `secrets.yaml`, and keep `secrets.yaml` out of version
 control.
 
 To rotate the credential, download a new `.creds` file from the console, then
-build and flash again. OTA works.
+build and flash again. OTA works. With `web_config`, load the new file on the
+page instead (§10).
 
 The C++ library reads its credential from NVS instead, so one build serves
 every device of a type. [Provisioning](../README.md#provisioning) describes
 that partition.
 
-## 10. What the Log Shows
+## 10. The Identity from the Web Server
+
+With `web_config: true`, the device serves a page at `/stone` on ESPHome's web
+server. The page sets the code, the prefix, the servers, the CA and the
+credential. One build then serves every Thing of a type, and nobody needs the
+credential at build time.
+
+```yaml
+web_server:
+  version: 3
+  auth:
+    type: digest
+    username: admin
+    password: !secret web_password
+
+stone_esp32:
+  id: stone
+  web_config: true
+  servers: tls://nats.example.com:4222   # optional: a default
+```
+
+Open `http://<device>/stone`, fill in the fields, load the Thing's `.creds`
+file, and select **Save and restart**. The device checks the values, writes
+them to NVS, and restarts with them.
+
+### Where the Values Live
+
+The page writes NVS namespace `stone`, with the keys that the C++ library reads
+([Provisioning](../README.md#provisioning)). At startup, each key that NVS
+holds overrides the YAML's value for it. Each other key keeps the YAML's value.
+
+| On the page | What happens |
+|---|---|
+| A field you change | Saved to NVS. It overrides the YAML from the next start. |
+| A field you empty | Its NVS key is erased. The YAML's value applies again. |
+| The credential, left empty | The stored credential stays. |
+| **Forget saved settings** | The whole namespace is erased, and the device restarts on the YAML's values. |
+
+The page never shows the credential. It only says whether the credential
+comes from NVS, from the YAML, or from nowhere.
+
+The page refuses to save a configuration that cannot start. It checks that the
+code, the prefix, the servers and the credential are present, that the code
+and the prefix make valid subjects, that the server URLs parse, and that the
+credential holds a JWT and a seed. The NATS server checks the credential
+itself at the first connect.
+
+### Before There Is an Identity
+
+A device that has no complete identity does not connect. It logs a warning
+that names the missing value, and its status shows a warning. The web server,
+the API and OTA keep working, so you can finish the setup on the page.
+
+An identity that passes the check but that the client still refuses, such as a
+`.creds` file that does not parse, puts the component in an error state. The
+component does not fail, so the page stays up to fix the identity.
+
+### Security
+
+> [!WARNING]
+> **Give the web server a password**
+> Without `auth:` on `web_server:`, anybody on the network can give the device
+> another identity or point it at another server. The build warns when
+> `web_config` is on and `auth:` is missing. The page cannot read back the
+> credential, but it can replace it.
+
+The page uses the web server's own authentication and its cross-origin check.
+Use `type: digest`: `basic` sends the password in a form that anybody who sees
+the traffic can decode. The credential travels to the device in plain HTTP,
+so set it on a network you trust.
+
+NVS keeps the credential in plain text. Enable ESP-IDF's flash encryption if
+that matters, as for a compiled-in credential.
+
+### The HTTP Interface
+
+The page uses four endpoints. A script can call them too, with the same
+authentication.
+
+| Request | What it does |
+|---|---|
+| `GET /stone` | The page. |
+| `GET /stone/config` | The values as JSON, with where each came from, the state, and the last error. The JSON does not contain the credential. |
+| `POST /stone/config` | A JSON object with the fields to change: `code`, `prefix`, `servers`, `ca`, `creds`. A field you leave out keeps its value. The device saves the fields, answers `{"restart":true}`, and restarts. A refused request gets status 400 and `{"error":"..."}`. |
+| `POST /stone/forget` | Erases the namespace and restarts. |
+
+Send `Content-Type: application/json`. The web server accepts a form post of at
+most the size of an HTTP header, which is too small for a `.creds` file.
+
+```sh
+curl --digest -u admin:$PASSWORD -H 'Content-Type: application/json' \
+  --data "$(jq -n --rawfile creds S01.creds \
+    '{code:"S01", prefix:"sensor.S01", creds:$creds}')" \
+  http://stone-web.local/stone/config
+```
+
+## 11. What the Log Shows
 
 At startup the component prints the code, the prefix, the servers, and whether
-the CA came from the YAML or from the certificate bundle. It prints each
-desired property and each command subject. It never prints the credential.
+the CA is a PEM certificate or the certificate bundle. With `web_config`, it
+also prints where each value came from and, until the Thing starts, why it has
+not started. It prints each desired property and each command subject. It
+never prints the credential.
 
 Three mistakes fail the component at startup, each with a log line:
 
 1. A `desired` property name that the twin bucket does not accept as a key.
 2. A `commands` name that holds another character, or the name `health`.
 3. A configuration the client cannot use, such as a server URL it cannot read.
+   With `web_config`, the component reports an error instead of failing, and
+   the page stays up (§10).
 
 If the network is not ready when the component starts, the client keeps trying
 on its own task. The log records that at debug level.
 
-## 11. Board Checklist
+## 12. Board Checklist
 
 Before a tag, on one board with `esphome/example.yaml`, from git at the
 commit being tagged:
@@ -254,3 +360,12 @@ commit being tagged:
 4. `sensor.S01.cmd.say` with data `hi` replies `{}` and logs `say: hi`.
 5. `health` shows the `wifi` check with an RSSI.
 6. With the server stopped and started again, it reconnects and 2 to 5 still hold.
+
+Then with `esphome/web_config.yaml`:
+
+7. A freshly erased board logs that it has no identity, and `/stone` asks for
+   a password.
+8. Saving a code, a prefix and a `.creds` file restarts it, and it connects.
+9. A bad server URL is refused with a message, and nothing is saved.
+10. Emptying `servers` falls back to the YAML's. **Forget saved settings**
+    brings back the warning from 7.
