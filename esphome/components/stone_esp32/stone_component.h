@@ -38,6 +38,7 @@ class StoneComponent : public Component {
   }
 #ifdef USE_STONE_ESP32_WEB_CONFIG
   void set_web_server_base(web_server_base::WebServerBase *base) { this->base_ = base; }
+  void set_platform_url(const std::string &v) { this->platform_ = v; }
 #endif
 
   void setup() override;
@@ -97,11 +98,12 @@ class StoneComponent : public Component {
   }
 
 #ifdef USE_STONE_ESP32_WEB_CONFIG
-  // The identity's fields, in the order of the page and of NVS namespace
-  // "stone". The credential is last: it is written, never read back.
-  enum Field : uint8_t { CODE, PREFIX, SERVERS, CA, CREDS, FIELDS };
+  // The fields, in the order of the page and of NVS namespace "stone". The
+  // secrets come last: written, never read back.
+  enum Field : uint8_t { CODE, PREFIX, SERVERS, CA, PLATFORM, IDENTITY, CREDS, PASSWORD, FIELDS };
+  static bool secret_(int f) { return f >= CREDS; }
   enum class Source : uint8_t { NONE, YAML, NVS };
-  enum class State : uint8_t { STARTING, UNCONFIGURED, FAILED, RUNNING };
+  enum class State : uint8_t { STARTING, UNCONFIGURED, FAILED, RUNNING, SIGNING_IN };
   static const char *const FIELD_KEYS[FIELDS];
 
   std::string *field_(Field f);
@@ -109,20 +111,50 @@ class StoneComponent : public Component {
   // keeps the YAML's, but for the credential, of which only has_yaml_creds_.
   StoneConfig yaml_;
   bool has_yaml_creds_{false};
+  std::string platform_, identity_, password_;  // the platform sign-in
+  std::string yaml_platform_;
   Source source_[FIELDS]{};
   std::atomic<State> state_{State::STARTING};
-  const char *error_{""};  // a static string, why the state is not RUNNING
+  std::atomic<const char *> error_{""};  // a static string, why the state is not RUNNING
+  std::mutex config_lock_;  // config_.code and the error, between the loop and the page
+
+  // Platform mode: an email is set. It never comes from the YAML, so an image
+  // with platform_url: in it still starts in manual mode.
+  bool platform_mode_() const { return !this->identity_.empty(); }
 
   // Lays NVS namespace "stone" over the YAML's values, key by key.
   void load_nvs_();
 
+  // Whether the identity can start, or in platform mode sign in: the
+  // credential, or in platform mode the platform's fields, stand in when
+  // stored. A static string in *error when not.
+  static bool check_(StoneConfig next, const std::string &platform, const std::string &identity, bool has_secret,
+                     const char **error);
+
   // The page's two writes. They run on the web server's task. A field the
   // request leaves out keeps its value; an empty one goes back to the
-  // YAML's, but an empty credential keeps the stored one. Nothing is written
-  // unless the result passes stone_config_check(). On success *changed says
-  // whether anything was written.
+  // YAML's, but an empty secret keeps the stored one. Nothing is written
+  // unless the result passes check_(). On success *changed says whether
+  // anything was written.
   bool web_save_(const bool set[FIELDS], std::string value[FIELDS], bool *changed, const char **error);
   bool web_forget_(const char **error);
+
+  // Platform mode with no stored credential: a task signs in, gets the
+  // credential, stores the code and the credential in NVS, and hands back
+  // to loop(), which starts the Thing. Retries while the platform cannot be
+  // reached; stops on a refusal, which the page shows.
+  struct Bootstrap {
+    StoneComponent *parent;
+    StonePlatform platform;
+    std::string code;
+  };
+  static void bootstrap_task_(void *arg);
+  // HTTPS with the certificate bundle on the task's own stack. On an
+  // ESP32-C6 a sign-in that enrolled used about 3.9 KB of it; the task logs
+  // what it had to spare.
+  static const uint32_t BOOTSTRAP_STACK = 8192;
+  std::atomic<bool> bootstrapped_{false};  // the task stored a credential: loop() starts the Thing
+  std::atomic<uint32_t> retry_s_{0};       // the task's wait before its next try, for the page
 
   web_server_base::WebServerBase *base_{nullptr};
   StoneWebConfig *web_{nullptr};

@@ -29,49 +29,74 @@ label{display:block;font-weight:600;margin-top:1rem}
 small{display:block;font-weight:400;color:#71717a;margin:.15rem 0 .35rem}
 input,textarea{box-sizing:border-box;width:100%;font:inherit;font-size:.9rem;padding:.45rem .55rem;border:1px solid #d4d4d8;border-radius:6px;background:#fff}
 textarea{font-family:ui-monospace,monospace;font-size:.75rem}
+fieldset{border:0;padding:0;margin:0;display:flex;gap:.4rem;flex-wrap:wrap}
+legend{font-weight:600;margin-bottom:.4rem;padding:0}
+.opt{margin:0;font-weight:400;display:flex;gap:.4rem;align-items:center;border:1px solid #d4d4d8;border-radius:6px;padding:.4rem .7rem;background:#fff;cursor:pointer}
+.opt input{width:auto;margin:0}
+.opt:has(input:checked){border-color:#18181b}
 .row{display:flex;gap:.5rem;margin-top:1.5rem;flex-wrap:wrap}
 button{font:inherit;padding:.5rem 1rem;border-radius:6px;border:1px solid #18181b;background:#18181b;color:#fff;cursor:pointer}
 button.quiet{background:#fff;color:#18181b;border-color:#d4d4d8}
 button:disabled{opacity:.5;cursor:default}
 #msg{min-height:1.5rem;margin-top:1rem}
 .bad{color:#b91c1c}
+[hidden]{display:none}
 a{color:inherit}
 </style></head><body><main>
 <h1>Stone Age Thing</h1>
 <p id="state">Reading the settings&hellip;</p>
 <form id="f">
+<fieldset><legend>The credential comes from</legend>
+<label class="opt"><input type="radio" name="mode" value="platform">The Stone Age platform</label>
+<label class="opt"><input type="radio" name="mode" value="manual">A .creds file</label>
+</fieldset>
+<div id="p">
+<label>Platform URL<small id="s-platform"></small><input name="platform" autocomplete="off" spellcheck="false" placeholder="https://platform.example.com"></label>
+<label>The Thing's email<small>Its login on the platform.</small><input name="identity" autocomplete="off" spellcheck="false"></label>
+<label>The Thing's password<small id="s-password"></small><input name="password" type="password" autocomplete="new-password"></label>
+</div>
 <label>Code<small id="s-code"></small><input name="code" autocomplete="off" spellcheck="false"></label>
 <label>Subject prefix<small id="s-prefix"></small><input name="prefix" autocomplete="off" spellcheck="false"></label>
 <label>Servers<small id="s-servers"></small><input name="servers" autocomplete="off" spellcheck="false"></label>
 <label>CA certificate<small id="s-ca"></small><textarea name="ca" rows="3" spellcheck="false"></textarea></label>
+<div id="m">
 <label>Credential<small id="s-creds"></small><textarea name="creds" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
 <input type="file" id="file" accept=".creds,text/plain">
+</div>
 <div class="row"><button id="save">Save and restart</button>
 <button type="button" class="quiet" id="forget">Forget saved settings</button></div>
 </form>
 <p id="msg"></p>
 <p><a href="/">Back to the device</a></p>
 <script>
-const $=s=>document.querySelector(s),F=["code","prefix","servers","ca"],pem=k=>k=="ca"||k=="creds";
+const $=s=>document.querySelector(s),F=["code","prefix","servers","ca"],P=["platform","identity"],pem=k=>k=="ca"||k=="creds";
 let cur;
 const norm=(k,v)=>{v=(v||"").trim();return pem(k)&&v?v+"\n":v};
 const note=(t,bad)=>{const m=$("#msg");m.textContent=t;m.className=bad?"bad":""};
 const from={nvs:"Set on this page.",yaml:"From the YAML.",none:"Not set."};
+const mode=()=>$("[name=mode]:checked").value;
+function show(){const p=mode()=="platform";$("#p").hidden=!p;$("#m").hidden=p;
+  $("#s-code").textContent=from[cur.source.code]+(p?" Empty takes the code of the Thing that signs in; set, it must match.":"")}
 async function load(){
   const r=await fetch("/stone/config");if(!r.ok)throw new Error("HTTP "+r.status);
   cur=await r.json();
-  for(const k of F){
+  for(const k of F.concat(P)){
     const e=$(`[name=${k}]`);e.value=cur[k];
-    e.placeholder=cur.yaml[k]||(k=="ca"?"Empty: the certificate bundle checks the server":"");
-    let s=from[cur.source[k]];
-    if(cur.source[k]=="nvs")s+=cur.yaml[k]?" Empty it to go back to the YAML's.":"";
-    $("#s-"+k).textContent=s;
+    if(k!="identity"&&k!="platform")e.placeholder=cur.yaml[k]||(k=="ca"?"Empty: the certificate bundle checks the server":"");
+    const s=$("#s-"+k);if(!s)continue;
+    s.textContent=from[cur.source[k]]+(cur.source[k]=="nvs"&&cur.yaml[k]?" Empty it to go back to the YAML's.":"");
   }
+  if(cur.yaml.platform)$("[name=platform]").placeholder=cur.yaml.platform;
+  $(`[name=mode][value=${cur.mode}]`).checked=true;
   $("#s-creds").textContent=from[cur.source.creds]+" Never shown. Paste or load a .creds file to replace it.";
   $("[name=creds]").placeholder=cur.source.creds=="none"?"-----BEGIN NATS USER JWT-----":"Leave empty to keep it";
-  const st={running:cur.connected?"connected":"connecting",unconfigured:"not configured",failed:"cannot start",starting:"starting"}[cur.state];
+  $("#s-password").textContent=cur.source.password=="nvs"?"Stored, never shown. Leave empty to keep it.":"Printed once, when the Thing was made.";
+  show();
+  let st={running:cur.connected?"connected":"connecting",unconfigured:"not configured",failed:"cannot start",starting:"starting",signing_in:"signing in to the platform"}[cur.state];
+  if(cur.error)st+=" ("+cur.error+(cur.retry?"; trying again in "+cur.retry+" s":"")+")";
   $("#state").innerHTML="";
-  $("#state").append("Thing ",Object.assign(document.createElement("b"),{textContent:cur.code||"(no code)"}),": "+st+(cur.error?" ("+cur.error+")":"")+".");
+  $("#state").append("Thing ",Object.assign(document.createElement("b"),{textContent:cur.code||"(no code)"}),": "+st+".");
+  if(cur.state=="signing_in")setTimeout(()=>load().catch(()=>{}),3000);
 }
 function done(t){
   note(t);document.querySelectorAll("input,textarea,button").forEach(e=>e.disabled=true);
@@ -83,18 +108,25 @@ async function post(path,body){
   if(!r.ok)throw new Error(j.error||"HTTP "+r.status);
   return j;
 }
+document.querySelectorAll("[name=mode]").forEach(e=>e.onchange=show);
 $("#file").onchange=async e=>{const f=e.target.files[0];if(f)$("[name=creds]").value=await f.text()};
 $("#f").onsubmit=async e=>{
-  e.preventDefault();const b={};
+  e.preventDefault();const b={},p=mode()=="platform";
   for(const k of F){const v=norm(k,$(`[name=${k}]`).value);if(v!=norm(k,cur[k]))b[k]=v}
-  const c=norm("creds",$("[name=creds]").value);if(c)b.creds=c;
+  if(p){
+    for(const k of P){const v=norm(k,$(`[name=${k}]`).value);if(v!=norm(k,cur[k]))b[k]=v}
+    const w=$("[name=password]").value;if(w)b.password=w;
+  }else{
+    if(cur.identity)b.identity="";
+    const c=norm("creds",$("[name=creds]").value);if(c)b.creds=c;
+  }
   if(!Object.keys(b).length){note("Nothing changed.");return}
   try{const j=await post("/stone/config",b);
-    if(j.restart)done("Saved. The device is restarting with the new settings...");else note("Nothing changed.")}
+    if(j.restart)done(p?"Saved. The device is restarting, then signs in to the platform...":"Saved. The device is restarting with the new settings...");else note("Nothing changed.")}
   catch(x){note(x.message,true)}
 };
 $("#forget").onclick=async()=>{
-  if(!confirm("Forget everything saved on this page, the credential included, and restart on the YAML's settings?"))return;
+  if(!confirm("Forget everything saved on this page and restart on the YAML's settings? That includes the credential, the password, and this device's own NATS key. If the platform has that key enrolled, an owner must revoke it there before this device can enroll a new one."))return;
   try{await post("/stone/forget",{});done("Forgotten. The device is restarting on the YAML's settings...")}
   catch(x){note(x.message,true)}
 };
@@ -164,18 +196,25 @@ void StoneWebConfig::handleRequest(AsyncWebServerRequest *request) {
 void StoneWebConfig::send_config_(AsyncWebServerRequest *request) {
   using State = StoneComponent::State;
   static const char *const sources[] = {"none", "yaml", "nvs"};
-  static const char *const states[] = {"starting", "unconfigured", "failed", "running"};
+  static const char *const states[] = {"starting", "unconfigured", "failed", "running", "signing_in"};
   StoneComponent *p = this->parent_;
   State state = p->state_;
 
   cJSON *json = cJSON_CreateObject();
   cJSON *yaml = cJSON_AddObjectToObject(json, "yaml");
   cJSON *source = cJSON_AddObjectToObject(json, "source");
-  const std::string *yaml_fields[] = {&p->yaml_.code, &p->yaml_.prefix, &p->yaml_.servers, &p->yaml_.ca};
-  for (int f = 0; f < StoneComponent::CREDS; f++) {
-    cJSON_AddStringToObject(json, StoneComponent::FIELD_KEYS[f], p->field_((StoneComponent::Field) f)->c_str());
-    cJSON_AddStringToObject(yaml, StoneComponent::FIELD_KEYS[f], yaml_fields[f]->c_str());
+  const std::string *yaml_fields[] = {&p->yaml_.code, &p->yaml_.prefix,       &p->yaml_.servers,
+                                      &p->yaml_.ca,   &p->yaml_platform_};
+  {
+    std::lock_guard<std::mutex> guard(p->config_lock_);  // the sign-in task sets the code
+    for (int f = 0; f < StoneComponent::CREDS; f++) {
+      cJSON_AddStringToObject(json, StoneComponent::FIELD_KEYS[f], p->field_((StoneComponent::Field) f)->c_str());
+      cJSON_AddStringToObject(yaml, StoneComponent::FIELD_KEYS[f],
+                              f < StoneComponent::IDENTITY ? yaml_fields[f]->c_str() : "");
+    }
   }
+  cJSON_AddStringToObject(json, "mode", p->platform_mode_() ? "platform" : "manual");
+  cJSON_AddNumberToObject(json, "retry", state == State::SIGNING_IN ? p->retry_s_.load() : 0);
   for (int f = 0; f < StoneComponent::FIELDS; f++)
     cJSON_AddStringToObject(source, StoneComponent::FIELD_KEYS[f], sources[(int) p->source_[f]]);
   if (p->is_failed()) {  // the YAML's desired or commands: the page cannot fix those
@@ -183,7 +222,7 @@ void StoneWebConfig::send_config_(AsyncWebServerRequest *request) {
     cJSON_AddStringToObject(json, "error", "the YAML's desired or commands are not valid: see the log");
   } else {
     cJSON_AddStringToObject(json, "state", states[(int) state]);
-    cJSON_AddStringToObject(json, "error", state == State::RUNNING ? "" : p->error_);
+    cJSON_AddStringToObject(json, "error", state == State::RUNNING ? "" : p->error_.load());
   }
   cJSON_AddBoolToObject(json, "connected", p->is_connected());
   send_json(request, 200, json);
@@ -210,16 +249,19 @@ void StoneWebConfig::save_(AsyncWebServerRequest *request) {
     set[f] = true;
     value[f] = item->valuestring;
   }
-  // cJSON's copy of the credential, before it goes.
-  cJSON *creds = cJSON_GetObjectItemCaseSensitive(json, StoneComponent::FIELD_KEYS[StoneComponent::CREDS]);
-  if (cJSON_IsString(creds))
-    NATSUtil::secure_zero(creds->valuestring, strlen(creds->valuestring));
+  // cJSON's copies of the secrets, before they go.
+  for (int f = StoneComponent::CREDS; f < StoneComponent::FIELDS; f++) {
+    cJSON *secret = cJSON_GetObjectItemCaseSensitive(json, StoneComponent::FIELD_KEYS[f]);
+    if (cJSON_IsString(secret))
+      NATSUtil::secure_zero(secret->valuestring, strlen(secret->valuestring));
+  }
   cJSON_Delete(json);
 
   bool changed = false;
   if (error == nullptr && !this->parent_->web_save_(set, value, &changed, &error))
     ESP_LOGW(TAG, "Not saved: %s", error);
   stone_detail::scrub(value[StoneComponent::CREDS]);
+  stone_detail::scrub(value[StoneComponent::PASSWORD]);
   if (error != nullptr) {
     send_error(request, 400, error);
     return;

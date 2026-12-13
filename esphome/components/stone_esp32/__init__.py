@@ -7,7 +7,11 @@ from pathlib import Path
 from esphome import automation
 import esphome.codegen as cg
 from esphome.components import web_server_base
-from esphome.components.esp32 import add_idf_component, require_certificate_bundle
+from esphome.components.esp32 import (
+    add_idf_component,
+    request_http_client,
+    require_certificate_bundle,
+)
 from esphome.components.web_server_base import CONF_WEB_SERVER_BASE_ID
 import esphome.config_validation as cv
 from esphome.const import CONF_AUTH, CONF_ID, CONF_LAMBDA, CONF_NAME, CONF_TRIGGER_ID
@@ -31,6 +35,7 @@ CONF_DATA = "data"
 CONF_DESIRED = "desired"
 CONF_COMMANDS = "commands"
 CONF_WEB_CONFIG = "web_config"
+CONF_PLATFORM_URL = "platform_url"
 
 # The identity. Without web_config the YAML must give all four.
 IDENTITY = (CONF_CODE, CONF_PREFIX, CONF_SERVERS, CONF_CREDS)
@@ -53,7 +58,20 @@ def _identity_given(config):
                 f"{', '.join(missing)} required, unless web_config: true sets "
                 "the identity from the web server"
             )
+        if CONF_PLATFORM_URL in config:
+            raise cv.Invalid(
+                "platform_url needs web_config: true: the Thing's email and "
+                "password are set on the page",
+                path=[CONF_PLATFORM_URL],
+            )
     return config
+
+
+def _https_url(value):
+    value = cv.string_strict(value)
+    if not value.startswith("https://") or len(value) <= len("https://"):
+        raise cv.Invalid("the platform URL must start https://")
+    return value
 
 
 CONFIG_SCHEMA = cv.All(
@@ -69,6 +87,10 @@ CONFIG_SCHEMA = cv.All(
             # NVS namespace "stone" as the library provisions it. A key the
             # page sets overrides the YAML's.
             cv.Optional(CONF_WEB_CONFIG, default=False): cv.boolean,
+            # The page's default platform URL. The page's Platform mode signs
+            # in there as the Thing, with the email and password set on the
+            # page, never in YAML.
+            cv.Optional(CONF_PLATFORM_URL): _https_url,
             cv.OnlyWith(CONF_WEB_SERVER_BASE_ID, "web_server_base"): cv.use_id(
                 web_server_base.WebServerBase
             ),
@@ -142,6 +164,10 @@ async def to_code(config):
         cg.add_define("USE_STONE_ESP32_WEB_CONFIG")
         base = await cg.get_variable(config[CONF_WEB_SERVER_BASE_ID])
         cg.add(var.set_web_server_base(base))
+        if CONF_PLATFORM_URL in config:
+            cg.add(var.set_platform_url(config[CONF_PLATFORM_URL]))
+        # The page's Platform mode signs in over HTTPS.
+        request_http_client()
     cg.add(
         var.set_restart_after_disconnected(
             config[CONF_RESTART_AFTER_DISCONNECTED].total_seconds

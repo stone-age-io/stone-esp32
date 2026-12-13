@@ -3,6 +3,9 @@
 #include "esphome/core/log.h"
 
 #ifdef USE_STONE_ESP32_WEB_CONFIG
+#include <algorithm>
+
+#include "esphome/components/network/util.h"
 #include "stone_web_config.h"
 #endif
 
@@ -16,6 +19,7 @@ void StoneComponent::setup() {
   this->yaml_ = this->config_;
   stone_detail::scrub(this->yaml_.creds);  // only whether there is one
   this->has_yaml_creds_ = !this->config_.creds.empty();
+  this->yaml_platform_ = this->platform_;
   this->load_nvs_();
 
   // The page comes first: it is how an identity that cannot work gets fixed.
@@ -23,18 +27,100 @@ void StoneComponent::setup() {
   this->base_->add_handler(this->web_);
   this->base_->init();
 
-  const char *error;
-  if (!stone_config_check(this->config_, &error)) {
+  bool platform = this->platform_mode_();
+  // The YAML's credential is not this Thing's: platform mode takes the
+  // platform's, or the one it stored after signing in.
+  if (platform && this->source_[CREDS] != Source::NVS)
     stone_detail::scrub(this->config_.creds);
+  bool has_secret = !this->config_.creds.empty() || (platform && !this->password_.empty());
+  const char *error;
+  if (!check_(this->config_, this->platform_, this->identity_, has_secret, &error)) {
+    stone_detail::scrub(this->config_.creds);
+    stone_detail::scrub(this->password_);
     this->error_ = error;
     this->state_ = State::UNCONFIGURED;
     ESP_LOGW(TAG, "No identity yet (%s): set it at /stone on the web server", error);
     this->status_set_warning(error);
     return;
   }
+  if (platform && this->config_.creds.empty()) {
+    auto *b = new Bootstrap{this, {}, this->config_.code};  // NOLINT(cppcoreguidelines-owning-memory)
+    b->platform.url = this->platform_;
+    b->platform.identity = this->identity_;
+    b->platform.password.swap(this->password_);
+    this->state_ = State::SIGNING_IN;
+    this->status_set_warning("signing in to the platform");
+    // Not the loop's task: a TLS handshake there would stall every component.
+    if (xTaskCreate(bootstrap_task_, "stone_platform", BOOTSTRAP_STACK, b, 5, nullptr) != pdPASS) {
+      stone_detail::scrub(b->platform.password);
+      delete b;  // NOLINT(cppcoreguidelines-owning-memory)
+      this->error_ = "the sign-in task could not be started";
+      this->state_ = State::FAILED;
+      this->status_set_error(LOG_STR("the sign-in task could not be started"));
+    }
+    return;
+  }
+  stone_detail::scrub(this->password_);  // signing in again is phase 3's
 #endif
   this->start_thing_();
 }
+
+#ifdef USE_STONE_ESP32_WEB_CONFIG
+void StoneComponent::bootstrap_task_(void *arg) {
+  auto *b = static_cast<Bootstrap *>(arg);
+  StoneComponent *p = b->parent;
+  uint32_t wait_s = 5;
+  for (;;) {
+    while (!network::is_connected())
+      vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGI(TAG, "Signing in to %s as %s", b->platform.url.c_str(), b->platform.identity.c_str());
+    StoneConfig out;
+    out.code = b->code;
+    const char *error = nullptr;
+    bool transient = false;
+    if (stone_platform_bootstrap(b->platform, &out, &error, &transient)) {
+      nvs_handle_t h;
+      bool ok = nvs_open("stone", NVS_READWRITE, &h) == ESP_OK;
+      if (ok) {
+        ok = stone_detail::put_str(h, "code", out.code) == ESP_OK &&
+             stone_detail::put_str(h, "creds", out.creds) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+      }
+      if (ok) {
+        {
+          std::lock_guard<std::mutex> guard(p->config_lock_);
+          p->config_.code = out.code;
+          p->config_.creds.swap(out.creds);
+          p->source_[CODE] = p->source_[CREDS] = Source::NVS;
+        }
+        ESP_LOGI(TAG, "Signed in: Thing %s has its credential", out.code.c_str());
+        p->bootstrapped_ = true;
+        p->enable_loop_soon_any_context();
+        break;
+      }
+      error = "the credential could not be stored in NVS";
+      transient = false;
+    }
+    stone_detail::scrub(out.creds);
+    p->error_ = error;
+    if (!transient) {
+      ESP_LOGE(TAG, "Not signed in: %s. Fix it at /stone", error);
+      p->state_ = State::FAILED;
+      p->enable_loop_soon_any_context();  // loop() sets the status
+      break;
+    }
+    ESP_LOGW(TAG, "Not signed in: %s. Trying again in %us", error, (unsigned) wait_s);
+    p->retry_s_ = wait_s;
+    vTaskDelay(pdMS_TO_TICKS(wait_s * 1000));
+    p->retry_s_ = 0;
+    wait_s = std::min<uint32_t>(wait_s * 2, 300);
+  }
+  ESP_LOGD(TAG, "Sign-in task: %u bytes of stack to spare", (unsigned) uxTaskGetStackHighWaterMark(nullptr));
+  stone_detail::scrub(b->platform.password);
+  delete b;  // NOLINT(cppcoreguidelines-owning-memory)
+  vTaskDelete(nullptr);
+}
+#endif
 
 void StoneComponent::start_thing_() {
   this->thing_ = new StoneThing(this->config_);  // copies the config
@@ -78,6 +164,7 @@ void StoneComponent::start_thing_() {
       // Not failed: the page stays up to fix it.
       this->error_ = this->thing_->error();
       this->state_ = State::FAILED;
+      this->status_clear_warning();
       this->status_set_error(LOG_STR("the identity cannot work: fix it at /stone"));
 #else
       this->mark_failed();
@@ -92,6 +179,16 @@ void StoneComponent::start_thing_() {
 }
 
 void StoneComponent::loop() {
+#ifdef USE_STONE_ESP32_WEB_CONFIG
+  // The sign-in task's outcome. Component state is the loop's to change.
+  if (this->bootstrapped_.exchange(false)) {
+    this->status_clear_warning();
+    this->start_thing_();
+  } else if (this->state_ == State::FAILED && this->thing_ == nullptr && !this->status_has_error()) {
+    this->status_clear_warning();
+    this->status_set_error(LOG_STR("the platform refused to sign in: see /stone"));
+  }
+#endif
   std::vector<Pending> run;
   {
     std::lock_guard<std::mutex> guard(this->lock_);
@@ -135,8 +232,14 @@ void StoneComponent::dump_config() {
                 names[(int) this->source_[CODE]], names[(int) this->source_[PREFIX]],
                 names[(int) this->source_[SERVERS]], names[(int) this->source_[CA]],
                 names[(int) this->source_[CREDS]]);
-  if (this->state_ != State::RUNNING)
-    ESP_LOGCONFIG(TAG, "  Not started: %s", this->error_);
+  if (this->platform_mode_())
+    ESP_LOGCONFIG(TAG, "  Platform: %s, as %s", this->platform_.c_str(), this->identity_.c_str());
+  else if (!this->platform_.empty())
+    ESP_LOGCONFIG(TAG, "  Platform URL: %s (manual mode: no email set)", this->platform_.c_str());
+  if (this->state_ == State::SIGNING_IN)
+    ESP_LOGCONFIG(TAG, "  Signing in to the platform");
+  else if (this->state_ != State::RUNNING)
+    ESP_LOGCONFIG(TAG, "  Not started: %s", this->error_.load());
 #endif
   for (auto &d : this->desired_)
     ESP_LOGCONFIG(TAG, "  Desired: %s", d.first.c_str());
@@ -146,7 +249,8 @@ void StoneComponent::dump_config() {
 
 #ifdef USE_STONE_ESP32_WEB_CONFIG
 
-const char *const StoneComponent::FIELD_KEYS[FIELDS] = {"code", "prefix", "servers", "ca", "creds"};
+const char *const StoneComponent::FIELD_KEYS[FIELDS] = {"code",     "prefix", "servers", "ca",
+                                                         "platform", "identity", "creds", "password"};
 
 std::string *StoneComponent::field_(Field f) {
   switch (f) {
@@ -158,9 +262,42 @@ std::string *StoneComponent::field_(Field f) {
       return &this->config_.servers;
     case CA:
       return &this->config_.ca;
-    default:
+    case PLATFORM:
+      return &this->platform_;
+    case IDENTITY:
+      return &this->identity_;
+    case CREDS:
       return &this->config_.creds;
+    default:
+      return &this->password_;
   }
+}
+
+bool StoneComponent::check_(StoneConfig next, const std::string &platform, const std::string &identity,
+                            bool has_secret, const char **error) {
+  if (!identity.empty()) {
+    if (platform.empty()) {
+      *error = "the platform URL is missing";
+      return false;
+    }
+    if (platform.compare(0, 8, "https://") != 0 || platform.size() <= 8) {
+      *error = "the platform URL must start https://";
+      return false;
+    }
+    if (!has_secret) {
+      *error = "the Thing's password is missing";
+      return false;
+    }
+    if (next.code.empty())
+      next.code = "S";  // the platform's, at sign-in
+  }
+  // A stored secret is not in memory any more, and it passed this check
+  // when it was stored, so this stands in for it.
+  if (has_secret && next.creds.empty())
+    next.creds = "BEGIN NATS USER JWT BEGIN USER NKEY SEED";
+  bool ok = stone_config_check(next, error);
+  stone_detail::scrub(next.creds);
+  return ok;
 }
 
 void StoneComponent::load_nvs_() {
@@ -173,7 +310,7 @@ void StoneComponent::load_nvs_() {
     std::string value;
     if (stone_detail::get_str(h, FIELD_KEYS[f], value) == ESP_OK && !value.empty()) {
       std::string *field = this->field_((Field) f);
-      if (f == CREDS)
+      if (secret_(f))
         stone_detail::scrub(*field);
       field->swap(value);
       this->source_[f] = Source::NVS;
@@ -192,35 +329,55 @@ bool StoneComponent::web_save_(const bool set[FIELDS], std::string value[FIELDS]
       return false;
     }
   }
-  const std::string *yaml[] = {&this->yaml_.code, &this->yaml_.prefix, &this->yaml_.servers, &this->yaml_.ca};
+  static const std::string none;
+  const std::string *yaml[CREDS] = {&this->yaml_.code, &this->yaml_.prefix, &this->yaml_.servers,
+                                    &this->yaml_.ca,   &this->yaml_platform_, &none};
 
-  // What the identity would be after the restart, to check before writing.
-  StoneConfig next;
-  std::string *next_fields[] = {&next.code, &next.prefix, &next.servers, &next.ca};
-  for (int f = 0; f < CREDS; f++) {
-    if (!set[f])
-      *next_fields[f] = *this->field_((Field) f);
-    else
-      *next_fields[f] = value[f].empty() ? *yaml[f] : value[f];
+  // What the settings would be after the restart, to check before writing.
+  std::string next[CREDS];
+  bool differs[CREDS] = {};
+  {
+    std::lock_guard<std::mutex> guard(this->config_lock_);  // the sign-in task sets the code
+    for (int f = 0; f < CREDS; f++) {
+      const std::string &now = *this->field_((Field) f);
+      next[f] = !set[f] ? now : (value[f].empty() ? *yaml[f] : value[f]);
+      differs[f] = next[f] != now;
+    }
   }
+  bool platform = !next[IDENTITY].empty();
   bool new_creds = set[CREDS] && !value[CREDS].empty();
-  if (new_creds) {
-    next.creds = value[CREDS];
-  } else if (this->source_[CREDS] != Source::NONE) {
-    // The stored credential stays. It is not in memory any more, and it
-    // passed the same check when it was stored, so this stands in for it.
-    next.creds = "BEGIN NATS USER JWT BEGIN USER NKEY SEED";
-  }
-  bool ok = stone_config_check(next, error);
-  stone_detail::scrub(next.creds);
-  if (!ok)
+  bool new_password = set[PASSWORD] && !value[PASSWORD].empty();
+  if (platform && new_creds) {
+    *error = "in platform mode the platform gives the credential";
     return false;
+  }
+  if (!platform && new_password) {
+    *error = "a password needs the Thing's email";
+    return false;
+  }
+  bool has_secret = platform ? new_password || this->source_[PASSWORD] == Source::NVS
+                             : new_creds || this->source_[CREDS] != Source::NONE;
+  StoneConfig c;
+  c.code = next[CODE];
+  c.prefix = next[PREFIX];
+  c.servers = next[SERVERS];
+  c.ca = next[CA];
+  if (!check_(c, next[PLATFORM], next[IDENTITY], has_secret, error))
+    return false;
+
+  // Platform mode signs in again when what it signs in with, or the code it
+  // checks, changed: the stored credential goes. The seed stays, and the
+  // sign-in uses it if the platform has its key. Manual mode keeps no password.
+  bool sign_in_again = platform && (new_password || differs[CODE] || differs[PLATFORM] || differs[IDENTITY]);
+  bool drop_creds = sign_in_again && this->source_[CREDS] == Source::NVS;
+  bool drop_password = !platform && this->source_[PASSWORD] == Source::NVS;
 
   nvs_handle_t h;
   if (nvs_open("stone", NVS_READWRITE, &h) != ESP_OK) {
     *error = "NVS namespace stone cannot be opened";
     return false;
   }
+  bool ok = true;
   for (int f = 0; f < CREDS && ok; f++) {
     if (set[f]) {
       ok = stone_detail::put_str(h, FIELD_KEYS[f], value[f]) == ESP_OK;
@@ -229,6 +386,18 @@ bool StoneComponent::web_save_(const bool set[FIELDS], std::string value[FIELDS]
   }
   if (ok && new_creds) {
     ok = stone_detail::put_str(h, FIELD_KEYS[CREDS], value[CREDS]) == ESP_OK;
+    *changed = true;
+  }
+  if (ok && new_password) {
+    ok = stone_detail::put_str(h, FIELD_KEYS[PASSWORD], value[PASSWORD]) == ESP_OK;
+    *changed = true;
+  }
+  if (ok && drop_creds) {
+    ok = stone_detail::put_str(h, FIELD_KEYS[CREDS], "") == ESP_OK;
+    *changed = true;
+  }
+  if (ok && drop_password) {
+    ok = stone_detail::put_str(h, FIELD_KEYS[PASSWORD], "") == ESP_OK;
     *changed = true;
   }
   if (ok)

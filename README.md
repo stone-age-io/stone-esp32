@@ -102,7 +102,9 @@ whose sensors are better described in YAML than written in C++. The YAML gives
 the identity, and actions, lambdas and triggers make this library's calls. The
 credential is compiled into the firmware. Alternatively, with `web_config:
 true`, a page on ESPHome's web server writes the identity to the NVS namespace
-below. See [ESPHome](docs/esphome.md).
+below, or signs in to the platform with the Thing's email and password and
+gets the credential with `stone_platform_bootstrap()`. See
+[ESPHome](docs/esphome.md).
 
 ## The NATS role
 

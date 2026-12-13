@@ -6,8 +6,9 @@
 #   wifi_password: my-password
 #   web_password: a-long-password
 #
-# Flash it, open http://stone-web.local/stone, give it a code, a prefix and
-# the Thing's .creds file, and save. See docs/esphome.md.
+# Flash it, open http://stone-web.local/stone, and either give it a code, a
+# prefix and the Thing's .creds file, or choose the platform and give the
+# Thing's email and password and the prefix. Save. See docs/esphome.md.
 
 substitutions:
   board: esp32dev  # CI builds it for each chip with -s board <board>
@@ -46,6 +47,9 @@ external_components:
 stone_esp32:
   id: stone
   web_config: true
+  # A default for the page's Platform mode, where the device signs in as the
+  # Thing with the email and password set on the page.
+  # platform_url: https://platform.example.com
   # A default the page can change. The code, the prefix and the credential
   # come from the page alone.
   servers: tls://nats.example.com:4222

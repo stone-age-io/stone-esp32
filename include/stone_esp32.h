@@ -815,10 +815,18 @@ inline std::string format_user_creds(const std::string& jwt, const std::string& 
  * prefix, the servers and the CA are the caller's. Blocks for up to three
  * HTTPS requests: call it from a task, after the network is up and
  * nvs_flash_init(). On failure returns false and says why in *error (a
- * static string); config is unchanged.
+ * static string); config is unchanged. *transient, if given, says whether
+ * trying again later can help: the platform was not reached, or answered
+ * 5xx or 429. Otherwise something must change first (a password, a key).
  */
-inline bool stone_platform_bootstrap(const StonePlatform& p, StoneConfig* config, const char** error) {
+inline bool stone_platform_bootstrap(const StonePlatform& p, StoneConfig* config, const char** error,
+                                     bool* transient = nullptr) {
     using namespace stone_detail;
+    bool again_ = false;
+    if (transient == nullptr) transient = &again_;
+    *transient = false;
+    // No answer at all, or a server error or rate limit: worth another try.
+    auto busy = [](int status) { return status >= 500 || status == 429; };
     if (p.url.compare(0, 8, "https://") != 0 || p.url.size() <= 8) {
         *error = "the platform URL must start https://";
         return false;
@@ -840,13 +848,13 @@ inline bool stone_platform_bootstrap(const StonePlatform& p, StoneConfig* config
                                      "/api/collections/things/auth-with-password?expand=nats_user", "", body, &r,
                                      error);
     scrub(body);
-    if (!answered) return false;
+    if (!answered) { *transient = true; return false; }
     if (r.status == 400 || r.status == 401 || r.status == 403) {
         *error = "the platform refused the Thing's email or password";
         return false;
     }
     if (r.status == 404) { *error = "no Stone Age platform answers at that URL"; return false; }
-    if (r.status != 200) { *error = platform_status_error(r.status); return false; }
+    if (r.status != 200) { *transient = busy(r.status); *error = platform_status_error(r.status); return false; }
 
     cJSON* auth = cJSON_ParseWithLength(r.body.data(), r.body.size());
     const cJSON* record = cJSON_GetObjectItemCaseSensitive(auth, "record");
@@ -893,17 +901,21 @@ inline bool stone_platform_bootstrap(const StonePlatform& p, StoneConfig* config
                 std::string enroll = json_print_scrubbed(keys);
                 if (!platform_request(base, p.ca, HTTP_METHOD_POST, "/api/me/keys", token, enroll, &e, error)) {
                     refused = *error;
+                    *transient = true;
                 } else if (e.status == 409) {
                     refused = "the platform has another key enrolled for this Thing: an owner or admin enrolled it. "
                               "Revoke it on the platform to let this device enroll its own";
                 } else if (e.status != 200) {
                     refused = platform_status_error(e.status);
+                    *transient = busy(e.status);
                 } else if (!platform_request(base, p.ca, HTTP_METHOD_GET,
                                              "/api/collections/nats_users/records/" + user_id, token, "", &g,
                                              error)) {
                     refused = *error;
+                    *transient = true;
                 } else if (g.status != 200) {
                     refused = platform_status_error(g.status);
+                    *transient = busy(g.status);
                 } else {
                     // The identity again, for the JWT the platform signed.
                     cJSON* again = cJSON_ParseWithLength(g.body.data(), g.body.size());
