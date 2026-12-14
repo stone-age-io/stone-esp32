@@ -16,13 +16,17 @@
 #   web_password: a-long-password
 #   ota_password: apolloautomation
 #
-# From Apollo's firmware, over the air: the device has the same name
-# (apollo-msr-1-<mac>) and the same partitions, so
+# From Apollo's firmware, over the air: the device keeps its name
+# (apollo-msr-1-<mac>), and this image fits its app partition, so
 #
 #   esphome upload apollo-msr-1.yaml --device apollo-msr-1-xxxxxx.local
 #
 # replaces it. ota_password must be the one the device has now: Apollo's
-# default is "apolloautomation".
+# default is "apolloautomation". Tested from Apollo's 2023 firmware (23.9161,
+# Arduino, ESPHome 2023.8.1): the device keeps that firmware's partition table
+# and bootloader, and this image boots on them. Without api: the device is no
+# longer in ESPHome's mDNS list, so after the move use its IP or
+# apollo-msr-1-xxxxxx.local.
 #
 # An upload signs in with the password in this file, so a new password takes
 # two uploads. First, with the old one still in secrets.yaml, add
