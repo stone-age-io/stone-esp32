@@ -257,11 +257,39 @@ stone_esp32:
 ```
 
 ESPHome's own page at `/` stays as it is: its entities, its logs and its OTA
-upload. `esphome/stone-link.js` adds a **Stone Age settings** button to it, in
-the bottom-right corner, that opens `/stone`. Copy the file next to your YAML
+upload. `esphome/stone-link.js` adds a **Stone Age settings** link to it that
+opens `/stone`: in the header of the page's **Stone Age** group if it has one
+(see `web_server: sorting_groups:`), otherwise as a button in the
+bottom-right corner. Copy the file next to your YAML
 and add `js_include: stone-link.js` to `web_server:`. The component cannot add
 the button on its own: ESPHome builds its page at compile time from
 `web_server:`'s settings only.
+
+### Status on ESPHome's Page
+
+A text sensor puts the Thing's state on ESPHome's page, so nobody has to open
+`/stone` to see whether the device is connected:
+
+```yaml
+text_sensor:
+  - platform: stone_esp32
+    status:
+      name: Stone Age        # "Connected as S01", "Signing in to the platform",
+                             # "Not set up: open Stone Age settings", "Stopped: <why>"
+    thing:
+      name: Thing            # the code it runs as
+    credential:
+      name: Credential from  # the platform's URL, or ".creds file"
+```
+
+Each key is optional, and each takes a text sensor's settings. The sensors
+check every 2 s (`update_interval:`) and publish only a change. `/stone` shows
+the same words at its top.
+
+`esphome/common/stone-base.yaml` is a package with all of this set up: Wi-Fi
+with a hotspot, the web server with a password, OTA, `stone_esp32` with
+`web_config`, these sensors, and the page in three groups (Sensors, Stone Age,
+Device). `esphome/apollo-msr-1.yaml` and `esphome/atoms3-ble.yaml` include it.
 
 Open `http://<device>/stone` and choose where the credential comes from:
 
@@ -419,7 +447,7 @@ authentication.
 | Request | What it does |
 |---|---|
 | `GET /stone` | The page. |
-| `GET /stone/config` | The values as JSON, with where each came from, the mode (`platform` or `manual`), the state (`signing_in`, `running`, `failed`, `unconfigured`), the last error, and the seconds until the next sign-in attempt (`retry`). The JSON does not contain the credential or the password. |
+| `GET /stone/config` | The values as JSON, with where each came from, the mode (`platform` or `manual`), the state (`signing_in`, `running`, `failed`, `unconfigured`), the last error, the seconds until the next sign-in attempt (`retry`), and `status`, the status text sensor's words. The JSON does not contain the credential or the password. |
 | `POST /stone/config` | A JSON object with the fields to change: `code`, `prefix`, `servers`, `ca`, `creds`, and for Platform mode `platform`, `identity`, `password`. An empty `identity` goes back to .creds mode and erases the password. A field you leave out keeps its value. The device saves the fields, answers `{"restart":true}`, and restarts. A refused request gets status 400 and `{"error":"..."}`. |
 | `POST /stone/forget` | Erases the namespace and restarts. |
 
@@ -505,5 +533,5 @@ Then Platform mode, with a Thing on the platform whose NATS identity has
     says the platform refused the email or password, and the log shows no
     further connection attempts. Saving the new password signs in, enrolls,
     and connects.
-16. `/` shows ESPHome's page with the **Stone Age settings** button, which
+16. `/` shows ESPHome's page with the **Stone Age settings** link, which
     opens `/stone`.

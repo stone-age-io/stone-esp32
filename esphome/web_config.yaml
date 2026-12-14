@@ -72,3 +72,14 @@ sensor:
       - stone_esp32.report:
           prop: rssi
           json: !lambda 'return to_string((int) x);'
+
+text_sensor:
+  # The Thing's state on ESPHome's own page: "Connected as S01", "Signing in
+  # to the platform", "Not set up: open Stone Age settings".
+  - platform: stone_esp32
+    status:
+      name: Stone Age
+    thing:
+      name: Thing
+    credential:
+      name: Credential from

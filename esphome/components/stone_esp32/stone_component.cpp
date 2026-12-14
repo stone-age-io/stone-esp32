@@ -287,6 +287,57 @@ void StoneComponent::loop() {
   }
 }
 
+std::string StoneComponent::code() {
+#ifdef USE_STONE_ESP32_WEB_CONFIG
+  std::lock_guard<std::mutex> guard(this->config_lock_);  // the sign-in task sets the code
+#endif
+  return this->config_.code;
+}
+
+std::string StoneComponent::credential_source() {
+#ifdef USE_STONE_ESP32_WEB_CONFIG
+  if (this->platform_mode_())
+    return this->platform_;
+#endif
+  return ".creds file";
+}
+
+std::string StoneComponent::status_text() {
+  if (this->is_failed())
+    return "Stopped: the YAML's desired or commands are not valid";
+  std::string code = this->code();
+  if (code.empty())
+    code = "(no code)";
+#ifdef USE_STONE_ESP32_WEB_CONFIG
+  State state = this->state_;
+  std::string error = state == State::RUNNING ? "" : this->error_.load();
+  switch (state) {
+    case State::STARTING:
+      return "Starting";
+    case State::UNCONFIGURED:
+      return "Not set up: open Stone Age settings";
+    case State::FAILED:
+      return "Stopped: " + error;
+    case State::SIGNING_IN: {
+      std::string out = "Signing in to the platform";
+      if (!error.empty()) {
+        out += " (" + error;
+        uint32_t retry = this->retry_s_;
+        if (retry > 0)
+          out += "; again in " + std::to_string(retry) + " s";
+        out += ")";
+      }
+      return out;
+    }
+    case State::RUNNING:
+      break;
+  }
+#endif
+  if (this->thing_ == nullptr)
+    return "Starting";
+  return (this->is_connected() ? "Connected as " : "Connecting as ") + code;
+}
+
 void StoneComponent::dump_config() {
   // Never the credential.
   ESP_LOGCONFIG(TAG,

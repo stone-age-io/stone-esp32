@@ -23,8 +23,14 @@ static const char PAGE[] = R"html(<!DOCTYPE html>
 body{font-family:system-ui,sans-serif;margin:0;background:#f4f4f5;color:#18181b}
 main{max-width:40rem;margin:2rem auto;padding:0 1rem}
 h1{font-size:1.4rem;margin:0 0 .25rem}
-#state{margin:0 0 1.5rem;color:#52525b}
-#state b{color:#18181b}
+#state{margin:0 0 1.5rem;padding:.6rem .8rem;border:1px solid #d4d4d8;border-left-width:4px;border-radius:6px;background:#fff}
+#state.ok{border-color:#16a34a;background:#f0fdf4}
+#state.wait{border-color:#d97706;background:#fffbeb}
+#state.err{border-color:#b91c1c;background:#fef2f2}
+.top{margin:0 0 1rem}
+.top a{text-decoration:none;color:#52525b}
+details{margin-top:1.25rem}
+summary{cursor:pointer;font-weight:600}
 label{display:block;font-weight:600;margin-top:1rem}
 small{display:block;font-weight:400;color:#71717a;margin:.15rem 0 .35rem}
 input,textarea{box-sizing:border-box;width:100%;font:inherit;font-size:.9rem;padding:.45rem .55rem;border:1px solid #d4d4d8;border-radius:6px;background:#fff}
@@ -43,7 +49,8 @@ button:disabled{opacity:.5;cursor:default}
 [hidden]{display:none}
 a{color:inherit}
 </style></head><body><main>
-<h1>Stone Age Thing</h1>
+<p class="top"><a href="/">&larr; Device</a></p>
+<h1>Stone Age settings</h1>
 <p id="state">Reading the settings&hellip;</p>
 <form id="f">
 <fieldset><legend>The credential comes from</legend>
@@ -57,8 +64,10 @@ a{color:inherit}
 </div>
 <label>Code<small id="s-code"></small><input name="code" autocomplete="off" spellcheck="false"></label>
 <label>Subject prefix<small id="s-prefix"></small><input name="prefix" autocomplete="off" spellcheck="false"></label>
+<details id="adv"><summary>Advanced</summary>
 <label>Servers<small id="s-servers"></small><input name="servers" autocomplete="off" spellcheck="false"></label>
 <label>CA certificate<small id="s-ca"></small><textarea name="ca" rows="3" spellcheck="false"></textarea></label>
+</details>
 <div id="m">
 <label>Credential<small id="s-creds"></small><textarea name="creds" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
 <input type="file" id="file" accept=".creds,text/plain">
@@ -67,7 +76,6 @@ a{color:inherit}
 <button type="button" class="quiet" id="forget">Forget saved settings</button></div>
 </form>
 <p id="msg"></p>
-<p><a href="/">Back to the device</a></p>
 <script>
 const $=s=>document.querySelector(s),F=["code","prefix","servers","ca"],P=["platform","identity"],pem=k=>k=="ca"||k=="creds";
 let cur;
@@ -92,12 +100,17 @@ async function load(){
   $("[name=creds]").placeholder=cur.source.creds=="none"?"-----BEGIN NATS USER JWT-----":"Leave empty to keep it";
   $("#s-password").textContent=cur.source.password=="nvs"?"Stored, never shown. Leave empty to keep it.":"Printed once, when the Thing was made.";
   show();
-  let st={running:cur.connected?"connected":"connecting",unconfigured:"not configured",failed:"cannot start",starting:"starting",signing_in:"signing in to the platform"}[cur.state];
-  if(cur.error)st+=" ("+cur.error+(cur.retry?"; trying again in "+cur.retry+" s":"")+")";
-  $("#state").innerHTML="";
-  $("#state").append("Thing ",Object.assign(document.createElement("b"),{textContent:cur.code||"(no code)"}),": "+st+".");
-  if(cur.state=="signing_in")setTimeout(()=>load().catch(()=>{}),3000);
+  // Advanced open when it holds something set here, so nothing set is hidden.
+  if(cur.source.servers=="nvs"||cur.source.ca=="nvs")$("#adv").open=true;
+  banner(cur);
 }
+// The same words as the device page's Stone Age line.
+function banner(c){
+  const e=$("#state");e.textContent=c.status;
+  e.className=c.connected?"ok":c.state=="failed"?"err":c.state=="unconfigured"?"":"wait";
+}
+// The state line follows the device; the fields keep what is being typed.
+setInterval(async()=>{try{const r=await fetch("/stone/config");if(r.ok)banner(await r.json())}catch(x){}},5000);
 function done(t){
   note(t);document.querySelectorAll("input,textarea,button").forEach(e=>e.disabled=true);
   setTimeout(()=>location.reload(),10000);
@@ -225,6 +238,7 @@ void StoneWebConfig::send_config_(AsyncWebServerRequest *request) {
     cJSON_AddStringToObject(json, "error", state == State::RUNNING ? "" : p->error_.load());
   }
   cJSON_AddBoolToObject(json, "connected", p->is_connected());
+  cJSON_AddStringToObject(json, "status", p->status_text().c_str());
   send_json(request, 200, json);
 }
 

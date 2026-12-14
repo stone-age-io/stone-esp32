@@ -64,6 +64,15 @@ class StoneComponent : public Component {
   // stays NULL while web_config waits for an identity.
   StoneThing *thing() { return this->thing_; }
 
+  // For people, in a few words: "Connected as M01", "Signing in to the
+  // platform", "Not set up: open Stone Age settings", "Stopped: <why>". The
+  // text sensor's status and the page's state line. Any task.
+  std::string status_text();
+  // The code the Thing runs as, which the sign-in may fill in. Any task.
+  std::string code();
+  // Where the credential comes from: the platform's URL, or ".creds file".
+  std::string credential_source();
+
  protected:
   friend class StoneWebConfig;
 
