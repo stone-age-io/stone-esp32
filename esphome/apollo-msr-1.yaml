@@ -14,11 +14,16 @@
 # "apolloautomation". The identity is set at /stone: the platform, the
 # Thing's email and password, its code and its prefix.
 #
+# Temperatures are in Fahrenheit: on the page, and in the twin as temp and
+# temp_correction.
+#
 # Calibration: the board warms the BME280, so its readings get corrections,
 # Apollo's by default. Set them on the device's page (Calibration), or from
-# the platform as desired state temp_correction and humidity_correction (a
-# number, -30 to 30): either way the device keeps them through restarts and
-# reports them in its twin.
+# the platform as desired state temp_correction (°F, -60 to 60) and
+# humidity_correction (%, -30 to 30): either way the device keeps them
+# through restarts and reports them in its twin. Chip temperature, in the
+# same group, shows how hot the board runs; to calibrate, set the correction
+# so Temperature matches a thermometer beside the device.
 #
 # From Apollo's firmware, over the air: the device keeps its name
 # (apollo-msr-1-<mac>), and this image fits its app partition, so
@@ -45,8 +50,9 @@
 substitutions:
   hotspot: "Apollo MSR1 Hotspot"
   # The corrections a new device starts with: Apollo's defaults (its offsets
-  # 14.54 and -18.86, which it subtracts).
-  temperature_correction: "-14.54"
+  # 14.54 °C and -18.86 %, which it subtracts). -14.54 °C is -26.17 °F.
+  # Apollo's 2023 firmware used 7.11 °C (12.8 °F) and 23.19 %.
+  temperature_correction: "-26.17"
   humidity_correction: "18.86"
 
 packages:
@@ -88,7 +94,7 @@ stone_esp32:
         const char *p = json[0] == '"' ? json + 1 : json;  // 1.5 or "1.5"
         char *end;
         float v = strtof(p, &end);
-        if (end == p || std::isnan(v) || v < -30 || v > 30) return false;
+        if (end == p || std::isnan(v) || v < -60 || v > 60) return false;
         auto call = id(temp_correction).make_call();
         call.set_value(v);
         call.perform();
@@ -156,9 +162,9 @@ number:
   - platform: template
     id: temp_correction
     name: Temperature correction
-    unit_of_measurement: "°C"
-    min_value: -30
-    max_value: 30
+    unit_of_measurement: "°F"
+    min_value: -60
+    max_value: 60
     step: 0.1
     mode: box
     optimistic: true
@@ -183,14 +189,27 @@ number:
       sorting_weight: 2
 
 sensor:
+  # The ESP32-C3's own temperature, which warms the BME280 beside it.
+  - platform: internal_temperature
+    name: Chip temperature
+    unit_of_measurement: "°F"
+    accuracy_decimals: 1
+    update_interval: 60s
+    filters:
+      - lambda: 'return x * 1.8f + 32.0f;'
+    web_server:
+      sorting_group_id: calibration
+      sorting_weight: 3
+
   - platform: bme280_i2c
     address: 0x76
     update_interval: 60s
     temperature:
       name: Temperature
       id: bme280temperature
+      unit_of_measurement: "°F"
       filters:
-        - lambda: 'return x + id(temp_correction).state;'
+        - lambda: 'return x * 1.8f + 32.0f + id(temp_correction).state;'
       web_server:
         sorting_group_id: sensors
         sorting_weight: 2
