@@ -1,6 +1,12 @@
 # An M5Stack AtomS3 Lite (ESP32-S3, 8 MB) as a Stone Age Thing that listens
-# for BLE: the devices it hears go out as a summary every 10 s on
-# <prefix>.evt.ble, as {"devices":[{"mac":"AA:BB:..","rssi":-60},...]}.
+# for BLE. Every 10 s it sends a summary on <prefix>.evt.ble:
+#
+#   {"tags":[{"code":"TAG-001","rssi":-60}],"others":7}
+#
+# `tags` are the BLE tags listed in known_tags below, by their Thing code and
+# strongest signal. `others` counts every other device it heard, and no
+# address leaves the device: a phone or a watch belongs to a person, and an
+# event names a person only by reference (ADR 0010 rule 7 in platform-docs).
 # The Apollo MSR-1s do the room sensing (apollo-msr-1.yaml); these do BLE.
 #
 # Wi-Fi, the web server, OTA, stone_esp32 and the page's Stone Age and Device
@@ -13,6 +19,10 @@
 
 substitutions:
   hotspot: "AtomS3 BLE Hotspot"
+  # The BLE tags that are Things: address=code, separated by commas, such as
+  # "C3:1A:22:90:4B:07=TAG-001,D4:5E:01:7C:88:12=TAG-002". A Thing code is
+  # letters, digits, `-` and `_`. Change it and flash again.
+  known_tags: ""
 
 packages:
   stone: !include common/stone-base.yaml
@@ -21,6 +31,32 @@ esphome:
   name: atoms3-ble
   friendly_name: AtomS3 BLE
   name_add_mac_suffix: true
+  on_boot:
+    - lambda: |-
+        // known_tags into address -> Thing code. An entry that does not read
+        // is logged and left out.
+        std::string s = "${known_tags}";
+        size_t i = 0;
+        while (i < s.size()) {
+          size_t end = s.find(',', i);
+          if (end == std::string::npos) end = s.size();
+          std::string item = s.substr(i, end - i);
+          i = end + 1;
+          std::string clean;
+          for (char c : item) if (c != ' ') clean += c;
+          if (clean.empty()) continue;
+          size_t eq = clean.find('=');
+          unsigned b[6];
+          if (eq == std::string::npos || eq + 1 >= clean.size() ||
+              sscanf(clean.c_str(), "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+            ESP_LOGW("ble", "known_tags: cannot read \"%s\"", clean.c_str());
+            continue;
+          }
+          uint64_t mac = 0;
+          for (int k = 0; k < 6; k++) mac = (mac << 8) | (b[k] & 0xFF);
+          id(known_tags)[mac] = clean.substr(eq + 1);
+        }
+        ESP_LOGI("ble", "%u known tags", (unsigned) id(known_tags).size());
 
 esp32:
   variant: esp32s3
@@ -32,20 +68,28 @@ esp32_ble_tracker:
   on_ble_advertise:
     - then:
         - lambda: |-
-            // The strongest signal per device until the next summary. Capped,
+            // A known tag keeps its strongest signal until the next summary.
+            // Any other device is only remembered, to count it once. Capped,
             // so a crowded room cannot grow it without bound.
-            auto &seen = id(ble_seen);
             uint64_t mac = x.address_uint64();
-            auto it = seen.find(mac);
-            if (it != seen.end()) {
-              if (x.get_rssi() > it->second) it->second = x.get_rssi();
-            } else if (seen.size() < 32) {
-              seen[mac] = x.get_rssi();
+            auto known = id(known_tags).find(mac);
+            if (known != id(known_tags).end()) {
+              auto &tags = id(tags_seen);
+              auto it = tags.find(known->second);
+              if (it == tags.end() || x.get_rssi() > it->second) tags[known->second] = x.get_rssi();
+            } else if (id(others_seen).size() < 256) {
+              id(others_seen)[mac] = true;
             }
 
 globals:
-  - id: ble_seen
-    type: std::map<uint64_t, int>
+  - id: known_tags
+    type: std::map<uint64_t, std::string>
+    restore_value: no
+  - id: tags_seen
+    type: std::map<std::string, int>
+    restore_value: no
+  - id: others_seen
+    type: std::map<uint64_t, bool>
     restore_value: no
   - id: ble_count
     type: int
@@ -55,31 +99,28 @@ globals:
 interval:
   - interval: 10s
     then:
-      - lambda: 'id(ble_count) = id(ble_seen).size();'
+      - lambda: 'id(ble_count) = id(tags_seen).size() + id(others_seen).size();'
       - if:
           condition:
-            lambda: 'return !id(ble_seen).empty();'
+            lambda: 'return id(ble_count) > 0;'
           then:
             - stone_esp32.publish:
                 suffix: evt.ble
                 data: !lambda |-
-                  std::string out = "{\"devices\":[";
-                  char buf[48];
+                  std::string out = "{\"tags\":[";
                   bool first = true;
-                  for (auto &d : id(ble_seen)) {
-                    uint64_t m = d.first;
-                    snprintf(buf, sizeof(buf), "%s{\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\",\"rssi\":%d}",
-                             first ? "" : ",", (unsigned) (m >> 40) & 0xFF, (unsigned) (m >> 32) & 0xFF,
-                             (unsigned) (m >> 24) & 0xFF, (unsigned) (m >> 16) & 0xFF, (unsigned) (m >> 8) & 0xFF,
-                             (unsigned) m & 0xFF, d.second);
-                    out += buf;
+                  for (auto &t : id(tags_seen)) {
+                    out += first ? "" : ",";
+                    out += "{\"code\":\"" + t.first + "\",\"rssi\":" + std::to_string(t.second) + "}";
                     first = false;
                   }
-                  id(ble_seen).clear();
-                  return out + "]}";
+                  out += "],\"others\":" + std::to_string(id(others_seen).size()) + "}";
+                  id(tags_seen).clear();
+                  id(others_seen).clear();
+                  return out;
 
 sensor:
-  # How many devices the last summary held.
+  # How many devices the last summary counted, known tags and others.
   - platform: template
     name: BLE devices heard
     icon: mdi:bluetooth
