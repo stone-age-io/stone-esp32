@@ -49,6 +49,18 @@ jobs:
         working-directory: esphome
         shell: bash
         run: esphome -s board ${{ matrix.board }} compile web_config.yaml
+      - name: Compile from a checkout whose hash directory reads as a number
+        # ESPHome clones a git source into a directory named by a hash, and a
+        # name such as 5179e658 is a float to ESP-IDF's YAML 1.2. That broke a
+        # commit whose hash happened to give one; this builds there every time.
+        if: matrix.board == 'esp32dev'
+        shell: bash
+        run: |
+          mkdir -p /tmp/5179e658
+          cp -r CMakeLists.txt idf_component.yml include esphome /tmp/5179e658/
+          rm -rf /tmp/5179e658/esphome/.esphome  # the earlier steps' build
+          cd /tmp/5179e658/esphome
+          esphome compile example.yaml
       - name: Compile it as users get it, from git at this commit
         if: matrix.board == 'esp32dev'
         working-directory: esphome

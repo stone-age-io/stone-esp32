@@ -3,6 +3,7 @@
 # the library's, include/stone_esp32.h at the root of this repo.
 import logging
 from pathlib import Path
+import shutil
 
 from esphome import automation
 import esphome.codegen as cg
@@ -15,6 +16,7 @@ from esphome.components.esp32 import (
 from esphome.components.web_server_base import CONF_WEB_SERVER_BASE_ID
 import esphome.config_validation as cv
 from esphome.const import CONF_AUTH, CONF_ID, CONF_LAMBDA, CONF_NAME, CONF_TRIGGER_ID
+from esphome.core import CORE
 import esphome.final_validate as fv
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +48,37 @@ StoneComponent = stone_esp32_ns.class_("StoneComponent", cg.Component)
 # This directory is esphome/components/stone_esp32 in a checkout of the
 # stone-esp32 repo, so the library is the same checkout, at the same ref.
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+# The library's ESP-IDF component name. ESP-IDF names a path dependency after
+# its directory, so the library is registered from a copy in a directory of
+# this name: see _library_path.
+LIBRARY_NAME = "stone-esp32"
+# All the header-only library needs to build: its manifest brings nats-esp32.
+LIBRARY_FILES = ("CMakeLists.txt", "idf_component.yml", "include")
+
+
+def _library_path():
+    """Copy the library into the build directory as LIBRARY_NAME, and return it.
+
+    The checkout can't be registered as it is. ESPHome clones a git source into
+    a directory named by eight hex digits of a hash, and the dependency must
+    take the directory's name. ESPHome writes the manifest with PyYAML, which
+    leaves a name such as 5179e658 unquoted, and ESP-IDF reads the manifest as
+    YAML 1.2, where that is a float (infinity) and 12345678 an integer, so the
+    build stops with "Manifest is not valid". About one ref in 27 hashes to
+    one. copy2 keeps modification times, so a copy that did not change
+    rebuilds nothing.
+    """
+    dest = Path(CORE.relative_build_path("stone_esp32_library")) / LIBRARY_NAME
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    for name in LIBRARY_FILES:
+        src = REPO_ROOT / name
+        if src.is_dir():
+            shutil.copytree(src, dest / name, copy_function=shutil.copy2)
+        else:
+            shutil.copy2(src, dest / name)
+    return dest
 
 
 def _identity_given(config):
@@ -182,10 +215,8 @@ async def to_code(config):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID])
         await automation.build_automation(trigger, [(cg.std_string, "x")], conf)
         cg.add(var.add_command(conf[CONF_NAME], trigger))
-    # Its own idf_component.yml brings the pinned nats-esp32. ESP-IDF names a
-    # path dependency after its directory, and ESPHome clones a git source
-    # into a directory named by a hash, so the name is whatever that is.
-    add_idf_component(name=REPO_ROOT.name, path=str(REPO_ROOT))
+    # Its own idf_component.yml brings the pinned nats-esp32.
+    add_idf_component(name=LIBRARY_NAME, path=str(_library_path()))
     # ESPHome leaves the bundle out unless asked. The library checks a tls://
     # or wss:// server against it when the YAML gives no CA.
     require_certificate_bundle()
