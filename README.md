@@ -25,8 +25,9 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
 It pins nats-esp32 v3.0.0, which brings no libsodium, so it builds next to
-ESPHome's encrypted `api:`. What each board covered is in Results, below:
-those runs were on v2.1.0.
+ESPHome's encrypted `api:`. What each board covered is in Results, below.
+The library's checklist ran again on v3.0.0; the ESPHome checklist's run was
+on v2.1.0.
 
 The [ESPHome component](docs/esphome.md) is phase 6, in four steps. The plan is
 `plans/esp32-esphome.md` in the platform repo. Its checklist has run on an
@@ -282,6 +283,30 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
    page's `source:` names.
 
 ### Results
+
+The library's checklist, run again on 2026-12-19 at `v0.3.0` with nats-esp32
+v3.0.0 and ESP-IDF v6.0.3, on the same ESP32-S3 over `wss://` against the
+certificate bundle, with no `ca` key:
+
+1. The identity in NVS was the one written on 2026-12-08: the provisioning
+   commands did not run again. The log shows
+   `Thing S01, publishing on sensor.S01.>` and the certificate bundle in use.
+2. `code` `S01` and version `0.3.0` in the service's info. `health` shows the
+   `wifi` check at -52 dBm.
+3. Desired `interval` 10 echoed in the same second, heartbeats 9.9, 10.0 and
+   10.1 s apart. `1` refused: the reported value kept its revision.
+4. `{"rebooting":true}`, and `health` answered again 11 s later.
+5. Blocking the board at this access point deauthenticated it and refused it
+   again (reasons 202 and 2), so this was not the outage of step 5, where the
+   station stays associated: each connect failed on the name, with none on the
+   address it had. The watchdog still counted 600 s and logged
+   `disconnected for 600s: restarting`. On the first run that restart aborted
+   in ESP-IDF's example Wi-Fi helper, whose shutdown handler unregistered its
+   handlers a second time after its six retries, and the board then aborted in
+   `example_connect()` on each boot until it was unblocked. The example now
+   sets `CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=-1`. On the second run the restart
+   was a clean `RTC_SW_CPU_RST`, the board booted once and kept trying Wi-Fi,
+   and once unblocked it was `S01` again 5 s after it had an address.
 
 Both checklists, run on 2026-12-08 at `b503f26`.
 

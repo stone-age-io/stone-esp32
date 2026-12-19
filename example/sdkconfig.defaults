@@ -3,6 +3,12 @@
 CONFIG_EXAMPLE_CONNECT_WIFI=y
 CONFIG_EXAMPLE_CONNECT_ETHERNET=n
 CONFIG_EXAMPLE_CONNECT_IPV6=n
+# Retry Wi-Fi forever. After its default 6 retries the helper unregisters its
+# handlers, and its shutdown handler unregisters them again when the layer's
+# watchdog calls esp_restart(): ESP_ERROR_CHECK then aborts, so the restart
+# looks like a crash. A board that boots while its network is down also
+# aborts in example_connect() and boot-loops.
+CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=-1
 # tls:// without a CA in NVS checks the server against this bundle.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
