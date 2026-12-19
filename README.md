@@ -274,7 +274,12 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
    as `STONE_ESP32_VERSION`. Commit, wait for CI to pass, then tag `v0.1.0`.
 2. **0.2.0**, after the ESPHome board checklist passes. Set `version:` and
    `STONE_ESP32_VERSION` to `0.2.0`, then commit, wait for CI to pass, and tag
-   `v0.2.0`. That is the tag the ESPHome page's `source:` names.
+   `v0.2.0`.
+3. **0.3.0**, for the credential from the platform (`stone_platform_bootstrap()`
+   and `web_config`) and the nats-esp32 v3.0.0 pin. Set `version:`,
+   `STONE_ESP32_VERSION` and the ESPHome page's `source:` to `0.3.0`, then
+   commit, wait for CI to pass, and tag `v0.3.0`. That is the tag the ESPHome
+   page's `source:` names.
 
 ### Results
 
