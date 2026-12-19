@@ -279,8 +279,10 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
 3. **0.3.0**, for the credential from the platform (`stone_platform_bootstrap()`
    and `web_config`) and the nats-esp32 v3.0.0 pin. Set `version:`,
    `STONE_ESP32_VERSION` and the ESPHome page's `source:` to `0.3.0`, then
-   commit, wait for CI to pass, and tag `v0.3.0`. That is the tag the ESPHome
-   page's `source:` names.
+   commit, wait for CI to pass, and tag `v0.3.0`.
+4. **0.3.1**, for the example's Wi-Fi retries, after the library checklist ran
+   again on v0.3.0. Set the same three to `0.3.1`, then commit, wait for CI to
+   pass, and tag `v0.3.1`. That is the tag the ESPHome page's `source:` names.
 
 ### Results
 
