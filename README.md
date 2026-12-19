@@ -284,7 +284,12 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
    commit, wait for CI to pass, and tag `v0.3.0`.
 4. **0.3.1**, for the example's Wi-Fi retries, after the library checklist ran
    again on v0.3.0. Set the same three to `0.3.1`, then commit, wait for CI to
-   pass, and tag `v0.3.1`. That is the tag the ESPHome page's `source:` names.
+   pass, and tag `v0.3.1`.
+5. **0.3.2**, for the ESPHome component's build from git: it registers the
+   library under the name `stone-esp32`, not the hash directory ESPHome clones
+   into, which broke about one ref in 27. The library is unchanged. Set the
+   same three to `0.3.2`, then commit, wait for CI to pass, and tag `v0.3.2`.
+   That is the tag the ESPHome page's `source:` names.
 
 ### Results
 

@@ -22,7 +22,7 @@ code. The component only puts YAML in front of it.
 
 ```yaml
 external_components:
-  - source: github://stone-age-io/stone-esp32@v0.3.1
+  - source: github://stone-age-io/stone-esp32@v0.3.2
 
 esp32:
   board: esp32dev
