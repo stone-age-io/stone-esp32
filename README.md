@@ -89,9 +89,11 @@ callback runs on the client's task.
 
 The Thing is NATS micro service `stone-esp32`, with metadata `code`, and its
 commands are endpoints on `<prefix>.cmd.<name>` with no queue group, as the
-agent's are. `<prefix>.cmd.health` is always there and answers in the agent's
-report shape (`ready`, `state`, `version`, `uptime`, `checks`), with a fixed
-set of checks: `heap`, `nats` (reconnections and the last disconnect reason)
+agent's are. `<prefix>.cmd.health` is always there and answers with the
+platform's readiness report (`ready`, `state`, `version`, `uptime`, `checks`),
+the shape of the Control Plane's `/api/ready` and the agent's `/ready`, not of
+the agent's larger `cmd.health` reply. It builds the report on each request,
+so it has no `checked` or `took`. The checks are fixed: `heap`, `nats` (reconnections and the last disconnect reason)
 and `wifi` (RSSI). `version` is the app's, from `esp_app_get_description()`.
 
 `example/` is a complete app: Wi-Fi from menuconfig, a heartbeat event at an
