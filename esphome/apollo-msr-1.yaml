@@ -4,9 +4,12 @@
 # atoms3-ble.yaml) and no Home Assistant API, so the image fits Apollo's
 # partitions with room to spare.
 #
-# The hardware is copied from Apollo's Core.yaml (ApolloAutomation/MSR-1,
-# Integrations/ESPHome, commit 27cc55a): pins, radar, BME280 and its offsets,
-# LTR390, reset button. Apollo's firmware is not used.
+# The facts about the board come from the ESPHome config Apollo publishes
+# (github.com/ApolloAutomation/MSR-1, Integrations/ESPHome/Core.yaml at
+# 27cc55a, CC BY-NC-SA 4.0): the pins, the radar's serial settings, the
+# BME280's address and its starting offsets. Our thanks to Apollo for
+# publishing it. The config below is our own, MIT like the rest of this repo,
+# and Apollo's firmware is not used.
 #
 # Wi-Fi, the web server, OTA, stone_esp32 and the page's Stone Age and Device
 # groups come from common/stone-base.yaml, which lists what secrets.yaml
@@ -67,7 +70,7 @@ esphome:
       then:
         # The radar module has its own Bluetooth, for HLK's app, with a
         # default password. Apollo turns it off at boot; so do we.
-        - switch.turn_off: radar_bluetooth
+        - switch.turn_off: radar_ble
 
 esp32:
   variant: esp32c3
@@ -111,52 +114,50 @@ stone_esp32:
         call.perform();
         return true;
 
+# The BME280 and the LTR390.
 i2c:
-  sda: GPIO1
   scl: GPIO0
+  sda: GPIO1
 
+# The radar, an HLK-LD2410: 256000 baud, 8N1 (ESPHome's default).
 uart:
-  tx_pin: GPIO21
-  rx_pin: GPIO20
   baud_rate: 256000
-  parity: NONE
-  stop_bits: 1
+  rx_pin: GPIO20
+  tx_pin: GPIO21
 
 ld2410:
 
 switch:
   - platform: ld2410
     bluetooth:
-      id: radar_bluetooth
+      id: radar_ble
       internal: true
   - platform: factory_reset
-    id: factory_reset_switch
+    id: wipe_device
     internal: true
 
 binary_sensor:
   - platform: ld2410
     has_target:
       name: Presence
-      id: radar_has_target
+      id: radar_presence
       web_server:
         sorting_group_id: sensors
         sorting_weight: 1
   # The button: held 5 s, a factory reset (Wi-Fi and the Stone Age identity).
   - platform: gpio
-    id: reset_button
+    id: case_button
     internal: true
     pin:
-      number: GPIO9
+      number: 9  # the boot strapping pin; the button pulls it to ground
+      mode: INPUT_PULLUP
       inverted: true
       ignore_strapping_warning: true
-      mode:
-        input: true
-        pullup: true
     on_click:
       min_length: 5s
       max_length: 60s
       then:
-        - switch.turn_on: factory_reset_switch
+        - switch.turn_on: wipe_device
 
 number:
   - platform: template
@@ -206,7 +207,7 @@ sensor:
     update_interval: 60s
     temperature:
       name: Temperature
-      id: bme280temperature
+      id: room_temp
       unit_of_measurement: "°F"
       filters:
         - lambda: 'return x * 1.8f + 32.0f + id(temp_correction).state;'
@@ -215,7 +216,7 @@ sensor:
         sorting_weight: 2
     humidity:
       name: Humidity
-      id: bme280humidity
+      id: room_humidity
       filters:
         - lambda: 'return x + id(humidity_correction).state;'
       web_server:
@@ -223,7 +224,7 @@ sensor:
         sorting_weight: 3
     pressure:
       name: Pressure
-      id: bme280pressure
+      id: room_pressure
       web_server:
         sorting_group_id: sensors
         sorting_weight: 4
@@ -232,7 +233,7 @@ sensor:
     update_interval: 60s
     light:
       name: Light
-      id: ltr390light
+      id: room_light
       web_server:
         sorting_group_id: sensors
         sorting_weight: 5
@@ -244,7 +245,7 @@ interval:
       - lambda: |-
           static int last = -1;
           static uint32_t last_ms = 0;
-          int now = id(radar_has_target).state ? 1 : 0;
+          int now = id(radar_presence).state ? 1 : 0;
           if (now == last && millis() - last_ms < 60000) return;
           if (id(stone).report("presence", now ? "true" : "false")) {
             last = now;
@@ -262,10 +263,10 @@ interval:
             snprintf(buf, sizeof(buf), "%.*f", decimals, v);
             return id(stone).report(prop, buf);
           };
-          put("temp", id(bme280temperature).state, 1);
-          put("humidity", id(bme280humidity).state, 1);
-          put("pressure", id(bme280pressure).state, 1);
-          put("lux", id(ltr390light).state, 0);
+          put("temp", id(room_temp).state, 1);
+          put("humidity", id(room_humidity).state, 1);
+          put("pressure", id(room_pressure).state, 1);
+          put("lux", id(room_light).state, 0);
           static float sent_t = NAN, sent_h = NAN;
           float t = id(temp_correction).state, h = id(humidity_correction).state;
           if (t != sent_t && put("temp_correction", t, 2)) sent_t = t;
