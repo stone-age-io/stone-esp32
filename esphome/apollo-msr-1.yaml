@@ -28,6 +28,44 @@
 # same group, shows how hot the board runs; to calibrate, set the correction
 # so Temperature matches a thermometer beside the device.
 #
+# Occupancy: presence is the radar as it is, and it drops out for seconds at a
+# time. occupied is presence with a hold: on at once, off when the radar has
+# seen nobody for the hold (300 s by default). Both go to the twin. Each change
+# of occupied is also an event, for rules that act once and leave a person's
+# own change alone:
+#
+#   <prefix>.evt.occupancy  {"occupied":true,"lux":19}
+#
+# lux is the last reading, up to a minute old, and null before the first one.
+# After a start or a reconnect the event comes again if occupied is not what was
+# last sent; after a start that is always, and false only once the hold has
+# passed. The hold is set as the corrections are: on the page, or from the
+# platform as desired state occupied_hold (seconds, 10 to 3600).
+#
+# Radar range: the radar measures distance, not direction, and sees through
+# drywall, so what moves in the next room counts unless it is out of range. The
+# range is a number of gates, 2 to 8, of 0.75 m each (or 0.2 m: Gate size): 4 is
+# about 3 m. People who move and people who sit still have one each. Set them on
+# the page (Radar), or from the platform as desired state radar_move_gate and
+# radar_still_gate. The radar keeps its settings itself, through restarts and
+# new firmware, and this file sets none: a device has the range it had before.
+# The twin shows what the radar answers, not what was asked:
+#
+#   radar_move_gate, radar_still_gate   the range, in gates
+#   radar_gate_m                        the size of a gate, 0.75 or 0.2
+#   distance                            to whoever it sees, in cm; the last one
+#                                       stays when they leave
+#   radar_target                        the same moment in full: the moving and
+#                                       the still distance (cm) and signal
+#
+# Each gate also has two thresholds, 0 to 100, for moving and for still: a higher
+# one takes a stronger signal, and 100 turns the gate off. Gate 0 is the nearest,
+# 0 to 0.75 m. Set them on the page, or from the platform as desired state
+# radar_move_thresholds and radar_still_thresholds: all nine, nearest first, such
+# as [50,50,40,30,20,15,15,15,15]. Compare them with the signals in radar_target,
+# somebody in the room and then nobody. The twin has both lists as the radar
+# answers them.
+#
 # From Apollo's firmware, over the air: the device keeps its name
 # (apollo-msr-1-<mac>), and this image fits its app partition, so
 #
@@ -57,6 +95,8 @@ substitutions:
   # Apollo's 2023 firmware used 7.11 °C (12.8 °F) and 23.19 %.
   temperature_correction: "-26.17"
   humidity_correction: "18.86"
+  # Seconds without presence before a new device says nobody is there.
+  occupied_hold: "300"
 
 packages:
   stone: !include common/stone-base.yaml
@@ -86,6 +126,9 @@ web_server:
     - id: calibration
       name: Calibration
       sorting_weight: 15
+    - id: radar_group
+      name: Radar
+      sorting_weight: 17
 
 stone_esp32:
   # The platform sets the corrections as desired state; the device takes a
@@ -113,6 +156,80 @@ stone_esp32:
         call.set_value(v);
         call.perform();
         return true;
+    - prop: occupied_hold
+      lambda: |-
+        if (json == nullptr) return false;  // deleted: keep the current one
+        const char *p = json[0] == '"' ? json + 1 : json;  // 300 or "300"
+        char *end;
+        float v = strtof(p, &end);
+        if (end == p || std::isnan(v) || v < 10 || v > 3600) return false;
+        auto call = id(occupied_hold).make_call();
+        call.set_value(v);
+        call.perform();
+        return true;
+    # These return false when they take a value as well: true would echo it
+    # before the radar has it. The radar's interval below sets it and reports it.
+    - prop: radar_move_gate
+      lambda: |-
+        if (json == nullptr) return false;  // deleted: keep the current one
+        const char *p = json[0] == '"' ? json + 1 : json;  // 4 or "4"
+        char *end;
+        long v = strtol(p, &end, 10);
+        if (end != p && *end != '.' && v >= 2 && v <= 8) id(want_move_gate) = v;
+        return false;
+    - prop: radar_still_gate
+      lambda: |-
+        if (json == nullptr) return false;  // deleted: keep the current one
+        const char *p = json[0] == '"' ? json + 1 : json;  // 4 or "4"
+        char *end;
+        long v = strtol(p, &end, 10);
+        if (end != p && *end != '.' && v >= 2 && v <= 8) id(want_still_gate) = v;
+        return false;
+    - prop: radar_move_thresholds
+      lambda: |-
+        if (json == nullptr) return false;  // deleted: keep the current ones
+        std::vector<int> v;
+        const char *p = strchr(json, '[');
+        while (p != nullptr && v.size() < 10) {
+          char *end;
+          long n = strtol(p + 1, &end, 10);
+          if (end == p + 1 || n < 0 || n > 100) return false;
+          v.push_back(n);
+          while (*end == ' ') end++;
+          if (*end != ',' && *end != ']') return false;
+          p = *end == ',' ? end : nullptr;
+        }
+        if (v.size() == 9) id(want_move_thresholds) = v;
+        return false;
+    - prop: radar_still_thresholds
+      lambda: |-
+        if (json == nullptr) return false;  // deleted: keep the current ones
+        std::vector<int> v;
+        const char *p = strchr(json, '[');
+        while (p != nullptr && v.size() < 10) {
+          char *end;
+          long n = strtol(p + 1, &end, 10);
+          if (end == p + 1 || n < 0 || n > 100) return false;
+          v.push_back(n);
+          while (*end == ' ') end++;
+          if (*end != ',' && *end != ']') return false;
+          p = *end == ',' ? end : nullptr;
+        }
+        if (v.size() == 9) id(want_still_thresholds) = v;
+        return false;
+
+# What the platform asked for, until the radar has it. 0 or empty: nothing.
+globals:
+  - id: want_move_thresholds
+    type: std::vector<int>
+  - id: want_still_thresholds
+    type: std::vector<int>
+  - id: want_move_gate
+    type: int
+    initial_value: "0"
+  - id: want_still_gate
+    type: int
+    initial_value: "0"
 
 # The BME280 and the LTR390.
 i2c:
@@ -126,6 +243,16 @@ uart:
   tx_pin: GPIO21
 
 ld2410:
+  id: radar
+
+select:
+  - platform: ld2410
+    distance_resolution:
+      name: Gate size
+      id: radar_gate_size
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 3
 
 switch:
   - platform: ld2410
@@ -144,6 +271,14 @@ binary_sensor:
       web_server:
         sorting_group_id: sensors
         sorting_weight: 1
+  # Presence with the hold: the interval below sets it.
+  - platform: template
+    name: Occupied
+    id: room_occupied
+    device_class: occupancy
+    web_server:
+      sorting_group_id: sensors
+      sorting_weight: 1.5
   # The button: held 5 s, a factory reset (Wi-Fi and the Stone Age identity).
   - platform: gpio
     id: case_button
@@ -160,6 +295,144 @@ binary_sensor:
         - switch.turn_on: wipe_device
 
 number:
+  # The radar's own settings: it keeps them, and restarts to take a new range.
+  - platform: ld2410
+    max_move_distance_gate:
+      name: Range, moving (gates)
+      id: radar_move_gate
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 1
+    max_still_distance_gate:
+      name: Range, still (gates)
+      id: radar_still_gate
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 2
+    # How long the radar itself says somebody is there after it last saw them.
+    timeout:
+      name: Radar timeout
+      id: radar_timeout
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 4
+    g0:
+      move_threshold:
+        name: Gate 0 threshold, moving
+        id: g0_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 20
+      still_threshold:
+        name: Gate 0 threshold, still
+        id: g0_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 21
+    g1:
+      move_threshold:
+        name: Gate 1 threshold, moving
+        id: g1_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 22
+      still_threshold:
+        name: Gate 1 threshold, still
+        id: g1_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 23
+    g2:
+      move_threshold:
+        name: Gate 2 threshold, moving
+        id: g2_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 24
+      still_threshold:
+        name: Gate 2 threshold, still
+        id: g2_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 25
+    g3:
+      move_threshold:
+        name: Gate 3 threshold, moving
+        id: g3_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 26
+      still_threshold:
+        name: Gate 3 threshold, still
+        id: g3_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 27
+    g4:
+      move_threshold:
+        name: Gate 4 threshold, moving
+        id: g4_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 28
+      still_threshold:
+        name: Gate 4 threshold, still
+        id: g4_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 29
+    g5:
+      move_threshold:
+        name: Gate 5 threshold, moving
+        id: g5_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 30
+      still_threshold:
+        name: Gate 5 threshold, still
+        id: g5_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 31
+    g6:
+      move_threshold:
+        name: Gate 6 threshold, moving
+        id: g6_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 32
+      still_threshold:
+        name: Gate 6 threshold, still
+        id: g6_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 33
+    g7:
+      move_threshold:
+        name: Gate 7 threshold, moving
+        id: g7_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 34
+      still_threshold:
+        name: Gate 7 threshold, still
+        id: g7_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 35
+    g8:
+      move_threshold:
+        name: Gate 8 threshold, moving
+        id: g8_move
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 36
+      still_threshold:
+        name: Gate 8 threshold, still
+        id: g8_still
+        web_server:
+          sorting_group_id: radar_group
+          sorting_weight: 37
   - platform: template
     id: temp_correction
     name: Temperature correction
@@ -188,8 +461,55 @@ number:
     web_server:
       sorting_group_id: calibration
       sorting_weight: 2
+  - platform: template
+    id: occupied_hold
+    name: Occupancy hold
+    unit_of_measurement: s
+    min_value: 10
+    max_value: 3600
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${occupied_hold}
+    web_server:
+      sorting_group_id: calibration
+      sorting_weight: 4
 
 sensor:
+  # Who the radar sees: how far, and how strong a signal (0 to 100).
+  - platform: ld2410
+    detection_distance:
+      name: Distance
+      id: radar_distance
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 10
+    moving_distance:
+      name: Moving distance
+      id: radar_move_cm
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 11
+    moving_energy:
+      name: Moving signal
+      id: radar_move_signal
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 12
+    still_distance:
+      name: Still distance
+      id: radar_still_cm
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 13
+    still_energy:
+      name: Still signal
+      id: radar_still_signal
+      web_server:
+        sorting_group_id: radar_group
+        sorting_weight: 14
+
   # The ESP32-C3's own temperature, which warms the BME280 beside it.
   - platform: internal_temperature
     name: Chip temperature
@@ -252,8 +572,156 @@ interval:
             last_ms = millis();
           }
 
+  # How far away they are: a second into each presence, then when it changes by
+  # 25 cm or more, at most every 5 s.
+  - interval: 1s
+    then:
+      - lambda: |-
+          static int seconds = 0;
+          static float last = NAN;
+          static uint32_t last_ms = 0;
+          if (!id(radar_presence).state) {
+            seconds = 0;
+            last = NAN;
+            return;
+          }
+          if (seconds < 2 && ++seconds < 2) return;  // the distance can lag presence
+          float d = id(radar_distance).state;
+          if (std::isnan(d)) return;
+          if (!std::isnan(last) && (fabsf(d - last) < 25 || millis() - last_ms < 5000)) return;
+          char buf[16];
+          snprintf(buf, sizeof(buf), "%.0f", d);
+          if (id(stone).report("distance", buf)) {
+            last = d;
+            last_ms = millis();
+            auto n = [](float v) { return std::isnan(v) ? 0 : (int) v; };
+            char target[96];
+            snprintf(target, sizeof(target), "{\"move_cm\":%d,\"move\":%d,\"still_cm\":%d,\"still\":%d}",
+                     n(id(radar_move_cm).state), n(id(radar_move_signal).state),
+                     n(id(radar_still_cm).state), n(id(radar_still_signal).state));
+            id(stone).report("radar_target", target);
+          }
+
+  # The radar's range. The radar restarts to take one and is deaf for about a
+  # second, so both go in one write, and 5 s later the range it answers with is
+  # compared with what was asked: up to five tries. The twin gets its answer.
+  - interval: 1s
+    then:
+      - lambda: |-
+          static int tries = 0;
+          static uint32_t tried_ms = 0;
+          if (!id(radar_move_gate).has_state() || !id(radar_still_gate).has_state() ||
+              !id(radar_timeout).has_state())
+            return;  // the radar has not answered yet
+          if (tries > 0 && millis() - tried_ms < 5000) return;
+          int move = (int) id(radar_move_gate).state, still = (int) id(radar_still_gate).state;
+          int want_move = id(want_move_gate) ? id(want_move_gate) : move;
+          int want_still = id(want_still_gate) ? id(want_still_gate) : still;
+          if ((want_move != move || want_still != still) && tries < 5) {
+            tries++;
+            tried_ms = millis();
+            ESP_LOGI("radar", "Range: moving %d, still %d (try %d)", want_move, want_still, tries);
+            id(radar_move_gate).publish_state(want_move);
+            id(radar_still_gate).publish_state(want_still);
+            id(radar).set_max_distances_timeout();
+            return;
+          }
+          if (want_move != move || want_still != still)
+            ESP_LOGW("radar", "The radar did not take the range: moving %d, still %d", move, still);
+          tries = 0;
+          id(want_move_gate) = 0;
+          id(want_still_gate) = 0;
+
+          static int sent_move = 0, sent_still = 0, sent_size = -1;
+          char buf[8];
+          if (move != sent_move) {
+            snprintf(buf, sizeof(buf), "%d", move);
+            if (id(stone).report("radar_move_gate", buf)) sent_move = move;
+          }
+          if (still != sent_still) {
+            snprintf(buf, sizeof(buf), "%d", still);
+            if (id(stone).report("radar_still_gate", buf)) sent_still = still;
+          }
+          auto size = id(radar_gate_size).active_index();  // 0: 0.2 m, 1: 0.75 m
+          if (size.has_value() && (int) *size != sent_size &&
+              id(stone).report("radar_gate_m", *size == 0 ? "0.2" : "0.75"))
+            sent_size = (int) *size;
+
+          // The thresholds: one gate each pass, which needs no restart. The next
+          // pass sees what the radar answered.
+          number::Number *moves[] = {id(g0_move), id(g1_move), id(g2_move), id(g3_move), id(g4_move), id(g5_move), id(g6_move), id(g7_move), id(g8_move)};
+          number::Number *stills[] = {id(g0_still), id(g1_still), id(g2_still), id(g3_still), id(g4_still), id(g5_still), id(g6_still), id(g7_still), id(g8_still)};
+          static int writes = 0;
+          auto &want_m = id(want_move_thresholds);
+          auto &want_s = id(want_still_thresholds);
+          for (int i = 0; i < 9; i++) {
+            if (!moves[i]->has_state() || !stills[i]->has_state()) return;
+            int m = want_m.empty() ? (int) moves[i]->state : want_m[i];
+            int s = want_s.empty() ? (int) stills[i]->state : want_s[i];
+            if (m == (int) moves[i]->state && s == (int) stills[i]->state) continue;
+            if (++writes > 30) {
+              ESP_LOGW("radar", "The radar did not take the thresholds of gate %d", i);
+              break;
+            }
+            moves[i]->publish_state(m);
+            stills[i]->publish_state(s);
+            id(radar).set_gate_threshold(moves[i]);
+            return;
+          }
+          writes = 0;
+          want_m.clear();
+          want_s.clear();
+          static std::string sent_moves, sent_stills;
+          auto list = [](number::Number **gates) {
+            std::string out = "[";
+            for (int i = 0; i < 9; i++) out += (i ? "," : "") + std::to_string((int) gates[i]->state);
+            return out + "]";
+          };
+          std::string now_moves = list(moves), now_stills = list(stills);
+          if (now_moves != sent_moves && id(stone).report("radar_move_thresholds", now_moves.c_str()))
+            sent_moves = now_moves;
+          if (now_stills != sent_stills && id(stone).report("radar_still_thresholds", now_stills.c_str()))
+            sent_stills = now_stills;
+
+  # Occupancy: a light waits for this, so it looks four times a second. The
+  # twin gets it as it gets presence. The event goes out only while connected,
+  # so a change made offline is sent on the reconnect, if it still stands.
+  - interval: 250ms
+    then:
+      - lambda: |-
+          static int occupied = -1;  // -1: not known yet
+          static uint32_t seen_ms = millis();
+          uint32_t now = millis();
+          if (id(radar_presence).state) {
+            seen_ms = now;
+            occupied = 1;
+          } else if (occupied != 0 && now - seen_ms >= (uint32_t) (id(occupied_hold).state * 1000)) {
+            occupied = 0;
+          }
+          if (occupied < 0) return;
+          id(room_occupied).publish_state(occupied == 1);  // does nothing when unchanged
+
+          const char *value = occupied == 1 ? "true" : "false";
+          static int reported = -1;
+          static uint32_t reported_ms = 0;
+          if (occupied != reported || now - reported_ms >= 60000) {
+            if (id(stone).report("occupied", value)) {
+              reported = occupied;
+              reported_ms = now;
+            }
+          }
+
+          static int sent = -1;
+          if (occupied == sent || !id(stone).is_connected()) return;
+          char lux[16] = "null";
+          float l = id(room_light).state;
+          if (!std::isnan(l)) snprintf(lux, sizeof(lux), "%.0f", l);
+          char event[64];
+          snprintf(event, sizeof(event), "{\"occupied\":%s,\"lux\":%s}", value, lux);
+          if (id(stone).publish("evt.occupancy", event)) sent = occupied;
+
   # The environment, once a minute: the sensors read every 60 s. The
-  # corrections only when they change, or have not got through yet.
+  # corrections and the hold only when they change, or have not got through yet.
   - interval: 60s
     then:
       - lambda: |-
@@ -267,7 +735,9 @@ interval:
           put("humidity", id(room_humidity).state, 1);
           put("pressure", id(room_pressure).state, 1);
           put("lux", id(room_light).state, 0);
-          static float sent_t = NAN, sent_h = NAN;
+          static float sent_t = NAN, sent_h = NAN, sent_hold = NAN;
           float t = id(temp_correction).state, h = id(humidity_correction).state;
           if (t != sent_t && put("temp_correction", t, 2)) sent_t = t;
           if (h != sent_h && put("humidity_correction", h, 2)) sent_h = h;
+          float hold = id(occupied_hold).state;
+          if (hold != sent_hold && put("occupied_hold", hold, 0)) sent_hold = hold;
