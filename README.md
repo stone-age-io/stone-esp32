@@ -24,9 +24,9 @@ A header-only ESP-IDF component: `include/stone_esp32.h`.
 | 4 | Commands and `health`, as a NATS micro service | Tested in QEMU |
 | 5 | The example, the NATS role a Thing needs | Done; the role is tested in QEMU |
 
-It pins nats-esp32 v3.0.0, which brings no libsodium, so it builds next to
+It pins nats-esp32 v3.0.2, which brings no libsodium, so it builds next to
 ESPHome's encrypted `api:`. What each board covered is in Results, below.
-The library's checklist ran again on v3.0.0; the ESPHome checklist's run was
+The library's checklist ran last with nats-esp32 v3.0.0; the ESPHome checklist's run was
 on v2.1.0.
 
 The [ESPHome component](docs/esphome.md) is phase 6, in four steps. The plan is
@@ -289,7 +289,13 @@ with `example/` for Thing `S01` and prefix `sensor.S01`:
    library under the name `stone-esp32`, not the hash directory ESPHome clones
    into, which broke about one ref in 27. The library is unchanged. Set the
    same three to `0.3.2`, then commit, wait for CI to pass, and tag `v0.3.2`.
-   That is the tag the ESPHome page's `source:` names.
+6. **0.3.3**, a security fix: nats-esp32 v3.0.2. Before it, someone on the
+   network could take the server's request for TLS away, and a device with a
+   `tls://` server sent its credential proof and messages in plain text.
+   `wss://` was not affected. The library is otherwise unchanged. Set the same
+   three to `0.3.3`, then commit, wait for CI to pass, and tag `v0.3.3`. The
+   board checklist did not run again for it. That is the tag the ESPHome page's
+   `source:` names.
 
 ### Results
 
